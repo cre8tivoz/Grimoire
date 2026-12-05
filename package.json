@@ -29,23 +29,23 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.11.1",
-    "@tauri-apps/plugin-dialog": "2.7.2",
-    "lucide-react": "1.25.0",
-    "react": "19.2.8",
-    "react-dom": "19.2.8"
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "2.9.0",
+    "lucide-react": "1.86.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "4.3.3",
-    "@tauri-apps/cli": "^2.11.4",
+    "@tailwindcss/vite": "4.3.5",
+    "@tauri-apps/cli": "^2.13.0",
     "@testing-library/jest-dom": "^6.9.1",
-    "@testing-library/react": "^16.3.2",
-    "@testing-library/user-event": "^14.6.1",
-    "@types/react": "^19.2.17",
-    "@types/react-dom": "^19.2.3",
-    "@vitejs/plugin-react": "6.0.4",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.14",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
     "jsdom": "^29.1.1",
-    "tailwindcss": "4.3.3",
+    "tailwindcss": "4.3.5",
     "typescript": "^6.0.3",
     "vite": "8.4.1",
     "vitest": "^4.1.10"
