@@ -1,12 +1,16 @@
 name: CI
 
-# Cheap checks run on Linux for pull requests and manual runs.
-# The macOS/Windows matrix used to run on every PR push and every merge, which
-# bills macOS runners at 10x and Windows at 2x — one day of Dependabot merges cost
-# ~1,140 billable minutes. Product-OS builds now happen only in release.yml, on a
-# tag or a manual run, so routine work costs nothing on this public repo.
+# Cheap checks run on Linux for pull requests and manual runs — $0.006/min
+# against this account's allowance, versus $0.062/min for a macOS 3-core runner
+# and $0.01 for Windows. The old macOS/Windows matrix ran on every PR push and
+# every merge, and release.yml bundled a DMG on every push to main: one morning
+# of Dependabot merges cost ~$10. Product-OS builds now happen only on a tag or
+# a manual run.
 on:
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   push:
     tags: ['v*']
   workflow_dispatch:
@@ -40,6 +44,13 @@ jobs:
         with:
           components: clippy
 
+      # Cargo caching is the biggest minute saver left: without it every run
+      # recompiles the whole crate graph from scratch.
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
@@ -58,8 +69,4 @@ jobs:
 
       - name: Clippy (deny warnings)
         run: cargo clippy --all-targets -- -D warnings
-        working-directory: src-tauri
-
-      - name: Check Rust
-        run: cargo check
         working-directory: src-tauri
