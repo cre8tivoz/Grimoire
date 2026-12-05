@@ -1,11 +1,13 @@
 name: Build & Release DMG
 
+# Product builds are deliberate: a tag or a manual run, never a routine merge.
+# This workflow previously fired on every push to main, so each merged PR paid
+# for a full macOS (10x) and Windows (2x) bundle that was thrown away.
 on:
   push:
-    branches:
-      - main
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
