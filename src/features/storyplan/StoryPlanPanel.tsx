@@ -289,6 +289,8 @@ export function StoryPlanPanel({
         return;
       }
       setDetail(created);
+      // The selection effect must keep this returned detail, not clear it.
+      loadedDetailKeyRef.current = `${targetProjectPath}:${created.id}`;
       setSelectedPlanId(created.id);
       await refreshPlans();
       showToast("Story plan created.");
@@ -318,6 +320,8 @@ export function StoryPlanPanel({
 
   const handleSavePlan = useCallback(async () => {
     if (!detail || !planDraft.name.trim()) { showToast("The story plan needs a name."); return; }
+    const saveProjectPath = projectPath;
+    const savePlanId = detail.id;
     const stored = {
       name: detail.projectName,
       logline: detail.logline ?? "",
@@ -328,7 +332,8 @@ export function StoryPlanPanel({
     const conflicts = PLAN_FIELDS.filter((field) => {
       if (!dirtyPlanFieldsRef.current.has(field)) return false;
       const current = nextDraft[field].trim();
-      return stored[field] !== current && stored[field] !== dirtyPlanBaselinesRef.current[field];
+      const baseline = (dirtyPlanBaselinesRef.current[field] ?? "").trim();
+      return stored[field] !== current && stored[field] !== baseline;
     });
     if (conflicts.length > 0) {
       // Another writer (for example an accepted candidate) changed this text.
@@ -354,6 +359,8 @@ export function StoryPlanPanel({
       status: nextDraft.status,
     }), "The plan remembers.");
     if (!saved) return;
+    // Only the edit session that issued the save may rebase its baselines.
+    if (projectPathRef.current !== saveProjectPath || selectedPlanIdRef.current !== savePlanId) return;
     // Later edits compare against the values this save stored, not pre-save text.
     const savedValues: Record<PlanDraftField, string> = {
       name: saved.projectName,
