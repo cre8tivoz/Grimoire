@@ -59,6 +59,12 @@ pub fn project_create(request: ProjectCreateRequest) -> CommandResult<ProjectMet
     }
 
     let lock_token = acquire_create_lock(&project_dir)?;
+    // A creator that finished between the check above and this claim owns the
+    // folder; reject instead of returning its project as the new one.
+    if super::has_project_metadata(&project_dir) {
+        release_create_lock(&project_dir, &lock_token);
+        return Err(existing_project_error(&project_dir));
+    }
     let outcome = super::load_or_create_metadata(&project_dir, &request.name).and_then(|metadata| {
         super::initialise_database(&metadata, request.seed_demo_data.unwrap_or(false))
     });
