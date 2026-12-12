@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StoryPlanPanel } from "../features/storyplan/StoryPlanPanel";
 import * as storyplanApp from "../app/storyplan";
@@ -322,5 +322,77 @@ describe("StoryPlanPanel accessibility", () => {
     await waitFor(() => expect(storyplanApp.createStoryBeat).toHaveBeenCalled());
     expect(await screen.findByText("Alice enters.")).toBeInTheDocument();
     expect(screen.getByLabelText("Name")).toHaveValue("Unsaved title");
+  });
+
+  it("drops a stale plan list when the project changes mid-request", async () => {
+    const user = userEvent.setup();
+    const created: storyplanApp.StoryPlanDetail = {
+      id: "plan_new",
+      projectName: "Act One",
+      logline: null,
+      synopsis: null,
+      status: "draft",
+      createdAt: "",
+      updatedAt: "",
+      scenes: [],
+    };
+    const otherDetail: storyplanApp.StoryPlanDetail = { ...created, projectName: "Other Project" };
+    let resolveStaleList: (value: storyplanApp.StoryPlanListResponse) => void = () => {};
+    const staleList = new Promise<storyplanApp.StoryPlanListResponse>((resolve) => {
+      resolveStaleList = resolve;
+    });
+    let firstProjectLoads = 0;
+
+    vi.mocked(storyplanApp.listStoryPlans).mockImplementation((path) => {
+      if (path === "/test/project.grimoire") {
+        firstProjectLoads += 1;
+        // First call is the initial load; the second is the refresh after create.
+        return firstProjectLoads === 1 ? Promise.resolve({ plans: [] }) : staleList;
+      }
+      return Promise.resolve({ plans: [] });
+    });
+    vi.mocked(storyplanApp.getStoryPlan).mockImplementation((path) =>
+      Promise.resolve(path === "/test/project.grimoire" ? created : otherDetail));
+    vi.mocked(storyplanApp.createStoryPlan).mockResolvedValue(created);
+
+    const props = {
+      vaultItems: [],
+      showToast: noop,
+      onOpenLinkedItem: noop,
+      providers: ["ollama" as const],
+      activeProvider: "ollama" as const,
+      providerSettings: null,
+      providerModels: null,
+      onProviderChange: noop,
+      onRefreshModels: noop,
+    };
+
+    const { rerender } = render(<StoryPlanPanel projectPath="/test/project.grimoire" {...props} />);
+
+    await user.click(await screen.findByRole("button", { name: "New story plan" }));
+    await user.type(screen.getByLabelText("Name"), "Act One");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(storyplanApp.listStoryPlans).toHaveBeenCalledTimes(2));
+
+    // Switch projects while the previous project's plan list is still pending.
+    rerender(<StoryPlanPanel projectPath="/test/other.grimoire" {...props} />);
+    await waitFor(() => expect(storyplanApp.listStoryPlans).toHaveBeenCalledWith("/test/other.grimoire"));
+
+    await act(async () => {
+      resolveStaleList({
+        plans: [{
+          id: "stale_plan",
+          projectName: "Stale Plan",
+          logline: null,
+          synopsis: null,
+          status: "draft",
+          createdAt: "",
+          updatedAt: "",
+        }],
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText("Stale Plan")).not.toBeInTheDocument();
   });
 });

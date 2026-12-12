@@ -123,8 +123,10 @@ export function StoryPlanPanel({
   const linkableItems = vaultItems.filter((item) => item.itemType === "chapter" || item.itemType === "scene");
 
   const refreshPlans = useCallback(async () => {
-    const response = await listStoryPlans(projectPath);
-    setPlans(response.plans);
+    const targetProjectPath = projectPath;
+    const response = await listStoryPlans(targetProjectPath);
+    // Drop the list if the project changed while the request was in flight.
+    if (projectPathRef.current === targetProjectPath) setPlans(response.plans);
     return response.plans;
   }, [projectPath]);
 
