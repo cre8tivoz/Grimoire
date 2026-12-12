@@ -132,6 +132,13 @@ fn not_demo_error(project_dir: &std::path::Path) -> String {
     )
 }
 
+fn creation_in_progress_error(project_dir: &std::path::Path) -> String {
+    format!(
+        "Project creation is already in progress at {}. Try again in a moment.",
+        project_dir.display()
+    )
+}
+
 fn existing_project_error(project_dir: &std::path::Path) -> String {
     format!(
         "A project already exists at {}. Open it instead.",
@@ -175,10 +182,7 @@ fn acquire_create_lock(project_dir: &std::path::Path) -> CommandResult<String> {
         Ok(()) => Ok(token),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             if !lock_is_stale(&lock_path) {
-                return Err(format!(
-                    "Project creation is already in progress at {}. Try again in a moment.",
-                    project_dir.display()
-                ));
+                return Err(creation_in_progress_error(project_dir));
             }
             let _ = fs::remove_file(&lock_path);
             create_lock_file(&lock_path, &token).map_err(|error| {
@@ -226,6 +230,12 @@ fn open_or_create_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMe
     match fs::symlink_metadata(project_dir) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             Err(not_demo_error(project_dir))
+        }
+        Ok(_) if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE))
+            && project_dir.join(CREATE_LOCK_FILE).is_file()
+            && !lock_is_stale(&project_dir.join(CREATE_LOCK_FILE)) =>
+        {
+            Err(creation_in_progress_error(project_dir))
         }
         Ok(_) => open_existing_demo(project_dir),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -328,6 +338,9 @@ fn publish_staged_demo(
     let outcome = (|| {
         let lock_token = acquire_create_lock(project_dir)?;
         let result = (|| {
+            // Mark the reserved folder at once, so another Load Demo sees a
+            // busy demo instead of an unmarked folder while the files move.
+            write_demo_marker(project_dir)?;
             let entries = fs::read_dir(staging_dir).map_err(|error| {
                 format!(
                     "Could not finish the demo folder at {}: {error}",
@@ -341,6 +354,10 @@ fn publish_staged_demo(
                         project_dir.display()
                     )
                 })?;
+                // The marker is already in place; keep the one we just wrote.
+                if entry.file_name().to_str() == Some(DEMO_MARKER_FILE) {
+                    continue;
+                }
                 fs::rename(entry.path(), project_dir.join(entry.file_name())).map_err(
                     |error| {
                         format!(
@@ -488,10 +505,26 @@ mod tests {
     }
 
     #[test]
-    fn demo_open_refuses_a_folder_with_only_a_creation_lock() {
-        let project_dir = demo_test_dir("lock_only");
+    fn demo_open_reports_a_live_publish_as_busy() {
+        let project_dir = demo_test_dir("lock_live");
         fs::create_dir_all(&project_dir).unwrap();
         fs::write(project_dir.join(CREATE_LOCK_FILE), "other").unwrap();
+
+        let err = open_or_create_demo(&project_dir).unwrap_err();
+        assert!(err.contains("already in progress"));
+        assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
+
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn demo_open_refuses_a_stale_unmarked_lock_folder() {
+        let project_dir = demo_test_dir("lock_stale");
+        fs::create_dir_all(&project_dir).unwrap();
+        let lock_path = project_dir.join(CREATE_LOCK_FILE);
+        fs::write(&lock_path, "other").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(CREATE_LOCK_STALE_SECS + 5);
+        fs::File::options().write(true).open(&lock_path).unwrap().set_modified(old).unwrap();
 
         let err = open_or_create_demo(&project_dir).unwrap_err();
         assert!(err.contains("not the Grimoire Demo"));
