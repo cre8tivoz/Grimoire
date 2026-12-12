@@ -293,9 +293,8 @@ fn create_demo_atomically(project_dir: &std::path::Path) -> CommandResult<Projec
 
     let outcome = build_staged_demo(&staging_dir)
         .and_then(|()| publish_staged_demo(&staging_dir, project_dir));
-    if outcome.is_err() {
-        let _ = fs::remove_dir_all(&staging_dir);
-    }
+    // The staging folder is ours, on both the success and the failure path.
+    let _ = fs::remove_dir_all(&staging_dir);
     outcome
 }
 
