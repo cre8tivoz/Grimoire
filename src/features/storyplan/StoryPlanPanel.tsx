@@ -24,6 +24,8 @@ import { RegeneratePanel } from "./RegeneratePanel";
 const BEAT_TYPES: StoryBeatType[] = ["action", "dialogue", "revelation", "conflict", "transition", "other"];
 const PLAN_STATUSES: StoryPlanStatus[] = ["draft", "outline", "drafting", "revision", "done"];
 
+type PlanDraftField = "name" | "logline" | "synopsis" | "status";
+
 interface BeatDraft {
   content: string;
   beatType: StoryBeatType;
@@ -109,8 +111,13 @@ export function StoryPlanPanel({
   /** Project path, read after an async prompt to catch a project switch. */
   const projectPathRef = useRef(projectPath);
   useEffect(() => { projectPathRef.current = projectPath; }, [projectPath]);
-  /** Plan id already copied into the form, so detail refreshes keep the draft. */
-  const syncedPlanIdRef = useRef("");
+  /** Project + plan already copied into the form, so refreshes keep the draft. */
+  const syncedPlanKeyRef = useRef("");
+  /** Fields the writer changed. Untouched fields follow the stored plan. */
+  const dirtyPlanFieldsRef = useRef<Set<PlanDraftField>>(new Set());
+  const markPlanFieldDirty = useCallback((field: PlanDraftField) => {
+    dirtyPlanFieldsRef.current.add(field);
+  }, []);
 
   // Linkable Vault items: chapters and scenes only (the two-layer bridge)
   const linkableItems = vaultItems.filter((item) => item.itemType === "chapter" || item.itemType === "scene");
@@ -155,22 +162,47 @@ export function StoryPlanPanel({
     return () => { cancelled = true; };
   }, [selectedPlanId, projectPath, showToast]);
 
-  // Sync the plan draft when a different plan arrives. Beat and scene writes
-  // also refresh `detail`; syncing on every change would wipe unsaved edits.
+  // Keep the plan form in step with the stored plan. A different project or
+  // plan replaces the draft. A refresh of the same plan (scene, beat or
+  // candidate write) updates untouched fields and keeps fields the writer
+  // changed, so accepted candidate text and unsaved edits both survive.
   useEffect(() => {
     if (!detail) {
-      syncedPlanIdRef.current = "";
+      syncedPlanKeyRef.current = "";
+      dirtyPlanFieldsRef.current.clear();
       return;
     }
-    if (syncedPlanIdRef.current === detail.id) return;
-    syncedPlanIdRef.current = detail.id;
-    setPlanDraft({
+    const key = `${projectPath}:${detail.id}`;
+    const isNewContext = syncedPlanKeyRef.current !== key;
+    if (isNewContext) {
+      syncedPlanKeyRef.current = key;
+      dirtyPlanFieldsRef.current.clear();
+    }
+    const storedDraft = {
       name: detail.projectName,
       logline: detail.logline ?? "",
       synopsis: detail.synopsis ?? "",
       status: detail.status,
+    };
+    setPlanDraft((current) => {
+      if (isNewContext) return storedDraft;
+      const dirty = dirtyPlanFieldsRef.current;
+      const next = { ...current };
+      if (dirty.has("name")) {
+        if (storedDraft.name === current.name) dirty.delete("name");
+      } else next.name = storedDraft.name;
+      if (dirty.has("logline")) {
+        if (storedDraft.logline === current.logline) dirty.delete("logline");
+      } else next.logline = storedDraft.logline;
+      if (dirty.has("synopsis")) {
+        if (storedDraft.synopsis === current.synopsis) dirty.delete("synopsis");
+      } else next.synopsis = storedDraft.synopsis;
+      if (dirty.has("status")) {
+        if (storedDraft.status === current.status) dirty.delete("status");
+      } else next.status = storedDraft.status;
+      return next;
     });
-  }, [detail]);
+  }, [detail, projectPath]);
 
   // ── Mutations (every call returns the updated detail tree) ──
 
@@ -457,20 +489,20 @@ export function StoryPlanPanel({
               <div className="sp-plan-form">
                 <label className="sp-field-label" htmlFor="sp-plan-name">Name</label>
                 <input id="sp-plan-name" className="compact-input" value={planDraft.name}
-                  onChange={(e) => setPlanDraft((d) => ({ ...d, name: e.target.value }))} />
+                  onChange={(e) => { markPlanFieldDirty("name"); setPlanDraft((d) => ({ ...d, name: e.target.value })); }} />
                 <label className="sp-field-label" htmlFor="sp-plan-status">Status</label>
                 <select id="sp-plan-status" className="compact-input" value={planDraft.status}
-                  onChange={(e) => setPlanDraft((d) => ({ ...d, status: e.target.value as StoryPlanStatus }))}>
+                  onChange={(e) => { markPlanFieldDirty("status"); setPlanDraft((d) => ({ ...d, status: e.target.value as StoryPlanStatus })); }}>
                   {PLAN_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
                 </select>
                 <label className="sp-field-label" htmlFor="sp-plan-logline">Logline</label>
                 <textarea id="sp-plan-logline" className="compact-input sp-textarea" rows={2} value={planDraft.logline}
                   placeholder="One sentence that holds the story."
-                  onChange={(e) => setPlanDraft((d) => ({ ...d, logline: e.target.value }))} />
+                  onChange={(e) => { markPlanFieldDirty("logline"); setPlanDraft((d) => ({ ...d, logline: e.target.value })); }} />
                 <label className="sp-field-label" htmlFor="sp-plan-synopsis">Synopsis</label>
                 <textarea id="sp-plan-synopsis" className="compact-input sp-textarea" rows={4} value={planDraft.synopsis}
                   placeholder="The shape of the tale."
-                  onChange={(e) => setPlanDraft((d) => ({ ...d, synopsis: e.target.value }))} />
+                  onChange={(e) => { markPlanFieldDirty("synopsis"); setPlanDraft((d) => ({ ...d, synopsis: e.target.value })); }} />
                 <div className="sp-form-actions">
                   <button className="button button-primary" type="button" disabled={busy} onClick={handleSavePlan}>Save Plan</button>
                 </div>

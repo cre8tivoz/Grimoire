@@ -274,7 +274,23 @@ describe("StoryPlanPanel accessibility", () => {
 
     vi.mocked(storyplanApp.listStoryPlans).mockResolvedValue({ plans: [plan] });
     vi.mocked(storyplanApp.getStoryPlan).mockResolvedValue(plan);
-    vi.mocked(storyplanApp.createStoryBeat).mockResolvedValue(plan);
+    vi.mocked(storyplanApp.createStoryBeat).mockResolvedValue({
+      ...plan,
+      scenes: [{
+        ...plan.scenes[0],
+        beats: [{
+          id: "beat_new",
+          sceneId: "scene_1",
+          content: "Alice enters.",
+          beatType: "action",
+          locked: false,
+          characters: null,
+          sortOrder: 0,
+          createdAt: "",
+          updatedAt: "",
+        }],
+      }],
+    });
 
     render(
       <StoryPlanPanel
@@ -304,6 +320,7 @@ describe("StoryPlanPanel accessibility", () => {
     await user.keyboard("{Enter}");
 
     await waitFor(() => expect(storyplanApp.createStoryBeat).toHaveBeenCalled());
+    expect(await screen.findByText("Alice enters.")).toBeInTheDocument();
     expect(screen.getByLabelText("Name")).toHaveValue("Unsaved title");
   });
 });
