@@ -47,6 +47,11 @@ pub fn project_create(request: ProjectCreateRequest) -> CommandResult<ProjectMet
             if super::has_project_metadata(&project_dir) {
                 return Err(existing_project_error(&project_dir));
             }
+            // A marked folder belongs to Load Demo, even when its publish
+            // stopped early. Ordinary creation never takes it over.
+            if is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
+                return Err(demo_reserved_error(&project_dir));
+            }
             // Resume only a folder a Grimoire attempt left behind: a live claim
             // or an empty folder. Anything else is not ours.
             let resumable_entry = project_dir.join(CREATE_LOCK_FILE).is_file()
@@ -78,6 +83,10 @@ pub fn project_create(request: ProjectCreateRequest) -> CommandResult<ProjectMet
     if super::has_project_metadata(&project_dir) {
         release_create_lock(&project_dir, &lock_token);
         return Err(existing_project_error(&project_dir));
+    }
+    if is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
+        release_create_lock(&project_dir, &lock_token);
+        return Err(demo_reserved_error(&project_dir));
     }
     let outcome = super::load_or_create_metadata(&project_dir, &request.name)
         .and_then(|metadata| super::initialise_database(&metadata, false));
@@ -135,6 +144,13 @@ fn not_demo_error(project_dir: &std::path::Path) -> String {
 fn creation_in_progress_error(project_dir: &std::path::Path) -> String {
     format!(
         "Project creation is already in progress at {}. Try again in a moment.",
+        project_dir.display()
+    )
+}
+
+fn demo_reserved_error(project_dir: &std::path::Path) -> String {
+    format!(
+        "{} is reserved for the Grimoire Demo. Use Load Demo, or choose another name.",
         project_dir.display()
     )
 }
@@ -335,9 +351,10 @@ fn publish_staged_demo(
             ));
         }
     }
-    let outcome = (|| {
-        let lock_token = acquire_create_lock(project_dir)?;
-        let result = (|| {
+    // If the claim is already held, another creator owns this folder. Leave it
+    // alone; this call has nothing to clean up.
+    let lock_token = acquire_create_lock(project_dir)?;
+    let result = (|| {
             // Mark the reserved folder at once, so another Load Demo sees a
             // busy demo instead of an unmarked folder while the files move.
             write_demo_marker(project_dir)?;
@@ -372,16 +389,15 @@ fn publish_staged_demo(
             let metadata = super::read_metadata(project_dir)?;
             super::write_metadata(&metadata)?;
             super::initialise_database(&metadata, false)
-        })();
-        release_create_lock(project_dir, &lock_token);
-        result
     })();
-    if outcome.is_err() {
-        // This call created the folder and held its claim, so it is ours to
-        // remove after a failed publish.
+    if result.is_err() {
+        // This call created the folder and holds its claim, so it is ours to
+        // remove. Do this before the release, so no reader can open a folder
+        // that is about to be deleted.
         let _ = fs::remove_dir_all(project_dir);
     }
-    outcome
+    release_create_lock(project_dir, &lock_token);
+    result
 }
 
 #[tauri::command]
@@ -456,6 +472,27 @@ mod tests {
         };
         project_create(request).unwrap();
         assert!(temp_dir.join("Retry.grimoire").join("metadata.json").is_file());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn project_create_refuses_a_reserved_demo_folder() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "grimoire_create_demo_reserved_test_{}",
+            crate::helpers::timestamp_nanos()
+        ));
+        let project_dir = temp_dir.join("Grimoire Demo.grimoire");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::write(project_dir.join(DEMO_MARKER_FILE), "demo").unwrap();
+        fs::write(project_dir.join(CREATE_LOCK_FILE), "interrupted").unwrap();
+
+        let request = ProjectCreateRequest {
+            name: "Grimoire Demo".to_string(),
+            parent_dir: Some(temp_dir.to_string_lossy().to_string()),
+        };
+        let err = project_create(request).unwrap_err();
+        assert!(err.contains("reserved for the Grimoire Demo"));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
