@@ -14,7 +14,7 @@ use crate::helpers::timestamp;
 use crate::models::*;
 use rusqlite::{params, Connection};
 use std::{
-    env, fs,
+    env, ffi::OsString, fs,
     path::{Path, PathBuf},
 };
 
@@ -24,11 +24,37 @@ const METADATA_FILE: &str = "metadata.json";
 
 // ── Project / Database helpers ──
 
-pub fn default_projects_dir() -> CommandResult<PathBuf> {
-    let home = env::var_os("HOME").ok_or("Could not resolve HOME for project storage")?;
-    Ok(PathBuf::from(home)
+/// Build the default project folder from the home-folder environment values.
+/// Windows sets USERPROFILE (and HOMEDRIVE + HOMEPATH), not HOME.
+pub fn projects_dir_from(
+    home: Option<OsString>,
+    user_profile: Option<OsString>,
+    home_drive: Option<OsString>,
+    home_path: Option<OsString>,
+) -> CommandResult<PathBuf> {
+    let base = home
+        .or(user_profile)
+        .or_else(|| match (home_drive, home_path) {
+            (Some(drive), Some(path)) => {
+                let mut joined = OsString::from(drive);
+                joined.push(path);
+                Some(joined)
+            }
+            _ => None,
+        })
+        .ok_or("Could not resolve the home folder for project storage")?;
+    Ok(PathBuf::from(base)
         .join("Documents")
         .join("Grimoire Projects"))
+}
+
+pub fn default_projects_dir() -> CommandResult<PathBuf> {
+    projects_dir_from(
+        env::var_os("HOME"),
+        env::var_os("USERPROFILE"),
+        env::var_os("HOMEDRIVE"),
+        env::var_os("HOMEPATH"),
+    )
 }
 
 pub fn project_folder_name(name: &str) -> String {
@@ -302,6 +328,63 @@ mod tests {
         assert!(!is_safe_project_db_path(&temp_dir, "/etc/passwd"));
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn projects_dir_uses_user_profile_when_home_is_missing() {
+        let dir = projects_dir_from(
+            None,
+            Some(OsString::from(r"C:\Users\Writer")),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            dir,
+            PathBuf::from(r"C:\Users\Writer")
+                .join("Documents")
+                .join("Grimoire Projects")
+        );
+    }
+
+    #[test]
+    fn projects_dir_prefers_home_over_user_profile() {
+        let dir = projects_dir_from(
+            Some(OsString::from("/Users/Writer")),
+            Some(OsString::from(r"C:\Users\Writer")),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            dir,
+            PathBuf::from("/Users/Writer")
+                .join("Documents")
+                .join("Grimoire Projects")
+        );
+    }
+
+    #[test]
+    fn projects_dir_joins_home_drive_and_path() {
+        let dir = projects_dir_from(
+            None,
+            None,
+            Some(OsString::from("D:")),
+            Some(OsString::from(r"\Writer")),
+        )
+        .unwrap();
+        assert_eq!(
+            dir,
+            PathBuf::from(r"D:\Writer")
+                .join("Documents")
+                .join("Grimoire Projects")
+        );
+    }
+
+    #[test]
+    fn projects_dir_reports_a_missing_home() {
+        let err = projects_dir_from(None, None, None, None).unwrap_err();
+        assert!(err.contains("home folder"));
     }
 
     #[test]

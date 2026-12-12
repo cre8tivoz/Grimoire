@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { open } from "@tauri-apps/plugin-dialog";
 
 const mockInvoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: any[]) => mockInvoke(...args) }));
@@ -213,5 +214,28 @@ describe("App Header and Panel Accessibility", () => {
     });
     expect(screen.queryByRole("dialog", { name: "New wing" })).not.toBeInTheDocument();
     expect(screen.getByText("Created wing: North Wing")).toBeInTheDocument();
+  });
+
+  it("creates a project in the chosen location", async () => {
+    const user = userEvent.setup();
+    vi.mocked(open).mockResolvedValue("/test/Projects");
+
+    render(<App />);
+
+    await user.type(screen.getByPlaceholderText("Project name"), "Second Book");
+    await user.click(screen.getByRole("button", { name: /Choose location/i }));
+    expect(await screen.findByText("/test/Projects")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Create New Project/i }));
+
+    await waitFor(() => {
+      const call = mockInvoke.mock.calls.find(([cmd]) => cmd === "project_create");
+      expect(call?.[1]).toEqual({
+        request: {
+          name: "Second Book",
+          parentDir: "/test/Projects",
+          seedDemoData: false,
+        },
+      });
+    });
   });
 });

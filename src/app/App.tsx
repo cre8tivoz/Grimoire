@@ -3,7 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   BookOpenText, ChevronLeft, ChevronRight, Feather,
   Loader2, Moon, SunMedium, Plus, Archive, FileText,
-  AlertTriangle, X, Search, Settings, Download, ScrollText,
+  AlertTriangle, X, Search, Settings, Download, ScrollText, FolderOpen,
 } from "lucide-react";
 import {
   createProject, createDemoProject, openProject,
@@ -122,6 +122,7 @@ export function App() {
 
   // Project picker state
   const [pickerName, setPickerName] = useState("");
+  const [pickerParentDir, setPickerParentDir] = useState("");
 
   // UI prefs
   const [leftOpen, setLeftOpen] = useState(true);
@@ -259,10 +260,10 @@ export function App() {
   }, [activeItem, editorContent, editorTitle, loadedItemId, project, refreshTree, saveState]);
 
   // Project handlers
-  const handleCreateProject = useCallback(async (name: string) => {
+  const handleCreateProject = useCallback(async (name: string, parentDir?: string) => {
     if (!name.trim()) return;
     try {
-      const metadata = await createProject(name.trim());
+      const metadata = await createProject(name.trim(), parentDir);
       await loadProjectIntoWorkspace(metadata);
     } catch (error) {
       // A dead button with no message is the worst possible failure mode.
@@ -270,6 +271,16 @@ export function App() {
       showToast(describeError(error));
     }
   }, [loadProjectIntoWorkspace, showToast]);
+
+  const handleChooseProjectLocation = useCallback(async () => {
+    try {
+      const selected = await open({ directory: true, multiple: false, title: "Choose Project Location" });
+      if (selected && typeof selected === "string") setPickerParentDir(selected);
+    } catch (error) {
+      console.error("[Grimoire] project location picker failed:", error);
+      showToast(describeError(error));
+    }
+  }, [showToast]);
 
   const handleOpenProject = useCallback(async () => {
     try {
@@ -532,12 +543,28 @@ export function App() {
 
             <div className="project-picker-actions">
               <div className="project-picker-create">
+                <div className="project-picker-location">
+                  <button
+                    className="button button-secondary"
+                    type="button"
+                    onClick={() => void handleChooseProjectLocation()}
+                  >
+                    <FolderOpen size={15} aria-hidden="true" /> Choose location
+                  </button>
+                  <span
+                    className="project-picker-location-path"
+                    title={pickerParentDir || "Documents/Grimoire Projects"}
+                  >
+                    {pickerParentDir ? compactPath(pickerParentDir) : "Default: Documents/Grimoire Projects"}
+                  </span>
+                </div>
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
                     if (pickerName.trim()) {
-                      await handleCreateProject(pickerName.trim());
+                      await handleCreateProject(pickerName.trim(), pickerParentDir || undefined);
                       setPickerName("");
+                      setPickerParentDir("");
                     }
                   }}
                 >
