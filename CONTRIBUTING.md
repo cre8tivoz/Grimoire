@@ -6,7 +6,7 @@ Thanks for helping improve Grimoire.
 
 Requirements:
 
-- Node.js 22.13+ (22.x), 24.x, or 26+ and npm
+- Node.js 22.22.2+ (22.x), 24.15+ (24.x), or 26+ and npm
 - Rust 1.80+ with `cargo`
 - Tauri macOS prerequisites (Xcode Command Line Tools)
 
