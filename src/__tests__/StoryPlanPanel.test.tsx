@@ -324,6 +324,82 @@ describe("StoryPlanPanel accessibility", () => {
     expect(screen.getByLabelText("Name")).toHaveValue("Unsaved title");
   });
 
+  it("adopts a refreshed synopsis when the writer restored their edit", async () => {
+    const user = userEvent.setup();
+    const plan: storyplanApp.StoryPlanDetail = {
+      id: "plan_1",
+      projectName: "Test Project",
+      logline: "Test logline",
+      synopsis: "Original synopsis",
+      status: "draft",
+      createdAt: "",
+      updatedAt: "",
+      scenes: [{
+        id: "scene_1",
+        planId: "plan_1",
+        title: "The Meeting",
+        setting: "Cafe",
+        summary: "Two characters talk",
+        sortOrder: 0,
+        createdAt: "",
+        updatedAt: "",
+        linkedItemId: null,
+        beats: [],
+      }],
+    };
+
+    vi.mocked(storyplanApp.listStoryPlans).mockResolvedValue({ plans: [plan] });
+    vi.mocked(storyplanApp.getStoryPlan).mockResolvedValue(plan);
+    vi.mocked(storyplanApp.createStoryBeat).mockResolvedValue({
+      ...plan,
+      synopsis: "Accepted synopsis",
+      scenes: [{
+        ...plan.scenes[0],
+        beats: [{
+          id: "beat_new",
+          sceneId: "scene_1",
+          content: "Alice enters.",
+          beatType: "action",
+          locked: false,
+          characters: null,
+          sortOrder: 0,
+          createdAt: "",
+          updatedAt: "",
+        }],
+      }],
+    });
+
+    render(
+      <StoryPlanPanel
+        projectPath="/test/project.grimoire"
+        vaultItems={[]}
+        showToast={noop}
+        onOpenLinkedItem={noop}
+        providers={["ollama"]}
+        activeProvider="ollama"
+        providerSettings={null}
+        providerModels={null}
+        onProviderChange={noop}
+        onRefreshModels={noop}
+      />
+    );
+
+    await user.click(await screen.findByRole("button", { name: /^Test Project/ }));
+    const synopsisInput = screen.getByLabelText("Synopsis");
+    await user.click(synopsisInput);
+    await user.type(synopsisInput, " edited");
+    await user.clear(synopsisInput);
+    await user.type(synopsisInput, "Original synopsis");
+
+    await user.click(screen.getByText("The Meeting"));
+    await user.click(screen.getByRole("button", { name: 'New beat in "The Meeting"' }));
+    await user.type(screen.getByLabelText("What happens?"), "Alice enters.");
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByText("Alice enters.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Synopsis")).toHaveValue("Accepted synopsis");
+  });
+
   it("drops a stale plan list when the project changes mid-request", async () => {
     const user = userEvent.setup();
     const created: storyplanApp.StoryPlanDetail = {

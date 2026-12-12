@@ -115,9 +115,13 @@ export function StoryPlanPanel({
   const syncedPlanKeyRef = useRef("");
   /** Fields the writer changed. Untouched fields follow the stored plan. */
   const dirtyPlanFieldsRef = useRef<Set<PlanDraftField>>(new Set());
+  /** Value each dirty field had before the writer's first change. */
+  const dirtyPlanBaselinesRef = useRef<Partial<Record<PlanDraftField, string>>>({});
   const markPlanFieldDirty = useCallback((field: PlanDraftField) => {
+    if (dirtyPlanFieldsRef.current.has(field)) return;
+    dirtyPlanBaselinesRef.current[field] = planDraft[field];
     dirtyPlanFieldsRef.current.add(field);
-  }, []);
+  }, [planDraft]);
 
   // Linkable Vault items: chapters and scenes only (the two-layer bridge)
   const linkableItems = vaultItems.filter((item) => item.itemType === "chapter" || item.itemType === "scene");
@@ -172,6 +176,7 @@ export function StoryPlanPanel({
     if (!detail) {
       syncedPlanKeyRef.current = "";
       dirtyPlanFieldsRef.current.clear();
+      dirtyPlanBaselinesRef.current = {};
       return;
     }
     const key = `${projectPath}:${detail.id}`;
@@ -179,6 +184,7 @@ export function StoryPlanPanel({
     if (isNewContext) {
       syncedPlanKeyRef.current = key;
       dirtyPlanFieldsRef.current.clear();
+      dirtyPlanBaselinesRef.current = {};
     }
     const storedDraft = {
       name: detail.projectName,
@@ -189,19 +195,37 @@ export function StoryPlanPanel({
     setPlanDraft((current) => {
       if (isNewContext) return storedDraft;
       const dirty = dirtyPlanFieldsRef.current;
+      const baselines = dirtyPlanBaselinesRef.current;
       const next = { ...current };
-      // The backend trims plan text, so compare against the trimmed draft.
+      const clearDirty = (field: PlanDraftField) => {
+        dirty.delete(field);
+        delete baselines[field];
+      };
+      // A field is clean when the writer restored the original value or when
+      // the stored value equals the draft. Plan text is trimmed by the backend.
       if (dirty.has("name")) {
-        if (storedDraft.name === current.name.trim()) dirty.delete("name");
+        if (current.name === baselines.name) {
+          clearDirty("name");
+          next.name = storedDraft.name;
+        } else if (storedDraft.name === current.name.trim()) clearDirty("name");
       } else next.name = storedDraft.name;
       if (dirty.has("logline")) {
-        if (storedDraft.logline === current.logline.trim()) dirty.delete("logline");
+        if (current.logline === baselines.logline) {
+          clearDirty("logline");
+          next.logline = storedDraft.logline;
+        } else if (storedDraft.logline === current.logline.trim()) clearDirty("logline");
       } else next.logline = storedDraft.logline;
       if (dirty.has("synopsis")) {
-        if (storedDraft.synopsis === current.synopsis.trim()) dirty.delete("synopsis");
+        if (current.synopsis === baselines.synopsis) {
+          clearDirty("synopsis");
+          next.synopsis = storedDraft.synopsis;
+        } else if (storedDraft.synopsis === current.synopsis.trim()) clearDirty("synopsis");
       } else next.synopsis = storedDraft.synopsis;
       if (dirty.has("status")) {
-        if (storedDraft.status === current.status) dirty.delete("status");
+        if (current.status === baselines.status) {
+          clearDirty("status");
+          next.status = storedDraft.status;
+        } else if (storedDraft.status === current.status) clearDirty("status");
       } else next.status = storedDraft.status;
       return next;
     });
