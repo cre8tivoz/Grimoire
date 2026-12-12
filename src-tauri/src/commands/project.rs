@@ -22,21 +22,54 @@ pub fn project_create(request: ProjectCreateRequest) -> CommandResult<ProjectMet
 
     let project_dir = parent_dir.join(super::project_folder_name(&request.name));
     if project_dir.exists() {
-        return Err(format!(
-            "A project already exists at {}. Open it instead.",
-            project_dir.display()
-        ));
+        return Err(existing_project_error(&project_dir));
     }
-    fs::create_dir_all(&project_dir).map_err(|error| {
+    fs::create_dir_all(&parent_dir).map_err(|error| {
         format!(
             "Could not create project folder at {}: {error}",
             project_dir.display()
         )
     })?;
+    // create_dir is exclusive: another process cannot slip a project into the
+    // destination between the check above and this call.
+    match fs::create_dir(&project_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(existing_project_error(&project_dir));
+        }
+        Err(error) => {
+            return Err(format!(
+                "Could not create project folder at {}: {error}",
+                project_dir.display()
+            ));
+        }
+    }
 
-    let metadata = super::load_or_create_metadata(&project_dir, &request.name)?;
-    let metadata = super::initialise_database(&metadata, request.seed_demo_data.unwrap_or(false))?;
-    Ok(metadata)
+    let outcome = super::load_or_create_metadata(&project_dir, &request.name).and_then(|metadata| {
+        super::initialise_database(&metadata, request.seed_demo_data.unwrap_or(false))
+    });
+    if outcome.is_err() {
+        // Leave nothing behind that a retry would reject as an existing project.
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+    outcome
+}
+
+fn existing_project_error(project_dir: &std::path::Path) -> String {
+    format!(
+        "A project already exists at {}. Open it instead.",
+        project_dir.display()
+    )
+}
+
+#[tauri::command]
+pub fn project_demo_open() -> CommandResult<ProjectMetadata> {
+    let project_dir = super::default_projects_dir()?
+        .join(super::project_folder_name("Grimoire Demo"));
+    let project_dir = super::validate_project_dir(project_dir)?;
+    let metadata = super::read_metadata(&project_dir)?;
+    // Open the existing demo and fill in demo data if an earlier run stopped short.
+    super::initialise_database(&metadata, true)
 }
 
 #[tauri::command]

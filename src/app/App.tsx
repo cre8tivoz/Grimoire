@@ -6,7 +6,7 @@ import {
   AlertTriangle, X, Search, Settings, Download, ScrollText, FolderOpen,
 } from "lucide-react";
 import {
-  createProject, createDemoProject, openProject,
+  createProject, createDemoProject, openDemoProject, openProject,
   recordRecentProject, getRecentProjects, removeRecentProject, compactPath,
   describeError, type ProjectMetadata, type RecentProject,
 } from "./project";
@@ -302,6 +302,18 @@ export function App() {
       const metadata = await createDemoProject();
       await loadProjectIntoWorkspace(metadata);
     } catch (error) {
+      // A demo from an earlier run already exists: open it, do not report a collision.
+      if (String(error).includes("already exists")) {
+        try {
+          const metadata = await openDemoProject();
+          await loadProjectIntoWorkspace(metadata);
+          return;
+        } catch (openError) {
+          console.error("[Grimoire] demo project open failed:", openError);
+          showToast(describeError(openError));
+          return;
+        }
+      }
       console.error("[Grimoire] demo project creation failed:", error);
       showToast(describeError(error));
     }

@@ -46,6 +46,13 @@ export async function createDemoProject(): Promise<ProjectMetadata> {
 }
 
 /**
+ * Open the demo project that an earlier run already created.
+ */
+export async function openDemoProject(): Promise<ProjectMetadata> {
+  return invoke<ProjectMetadata>("project_demo_open");
+}
+
+/**
  * Open an existing .grimoire project by its folder path.
  */
 export async function openProject(projectPath: string): Promise<ProjectMetadata> {

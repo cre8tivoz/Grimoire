@@ -238,4 +238,55 @@ describe("App Header and Panel Accessibility", () => {
       });
     });
   });
+
+  it("keeps the chosen location when project creation fails", async () => {
+    const user = userEvent.setup();
+    vi.mocked(open).mockResolvedValue("/test/Projects");
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "project_create") return Promise.reject("Could not create project folder");
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+
+    await user.type(screen.getByPlaceholderText("Project name"), "Second Book");
+    await user.click(screen.getByRole("button", { name: /Choose location/i }));
+    await user.click(screen.getByRole("button", { name: /Create New Project/i }));
+
+    expect(await screen.findByText("Could not create project folder")).toBeInTheDocument();
+    expect(screen.getByText("/test/Projects")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Project name")).toHaveValue("Second Book");
+  });
+
+  it("opens an existing demo instead of reporting a collision", async () => {
+    const user = userEvent.setup();
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "project_create") {
+        return Promise.reject("A project already exists at /test/demo.grimoire. Open it instead.");
+      }
+      if (cmd === "project_demo_open") {
+        return Promise.resolve({
+          name: "Grimoire Demo",
+          appVersion: "1.0.0",
+          schemaVersion: 1,
+          projectPath: "/test/demo.grimoire",
+          databasePath: "/test/demo.grimoire/db.sqlite",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("project_demo_open");
+    });
+    expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
+    expect(screen.queryByText(/already exists/)).not.toBeInTheDocument();
+  });
 });
