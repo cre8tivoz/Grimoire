@@ -100,6 +100,10 @@ pub fn validate_project_dir(project_dir: PathBuf) -> CommandResult<PathBuf> {
     Ok(project_dir)
 }
 
+pub fn has_project_metadata(project_dir: &Path) -> bool {
+    project_dir.join(METADATA_FILE).is_file()
+}
+
 pub fn load_or_create_metadata(project_dir: &Path, name: &str) -> CommandResult<ProjectMetadata> {
     let metadata_path = project_dir.join(METADATA_FILE);
     if metadata_path.exists() {
