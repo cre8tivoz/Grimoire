@@ -118,6 +118,8 @@ export function StoryPlanPanel({
   const dirtyPlanFieldsRef = useRef<Set<PlanDraftField>>(new Set());
   /** Value each dirty field had before the writer's first change. */
   const dirtyPlanBaselinesRef = useRef<Partial<Record<PlanDraftField, string>>>({});
+  /** Bumped whenever the form starts a new editing session (plan, project, reselect). */
+  const editSessionRef = useRef(0);
   const markPlanFieldDirty = useCallback((field: PlanDraftField) => {
     if (dirtyPlanFieldsRef.current.has(field)) return;
     dirtyPlanBaselinesRef.current[field] = planDraft[field];
@@ -165,6 +167,7 @@ export function StoryPlanPanel({
     const key = `${projectPath}:${selectedPlanId}`;
     if (loadedDetailKeyRef.current !== key) {
       loadedDetailKeyRef.current = key;
+      editSessionRef.current += 1;
       setDetail(null);
     }
     let cancelled = false;
@@ -245,7 +248,7 @@ export function StoryPlanPanel({
 
   // ── Mutations (every call returns the updated detail tree) ──
 
-  const run = useCallback(async (action: () => Promise<StoryPlanDetail>, successMsg?: string) => {
+  const run = useCallback(async (action: () => Promise<StoryPlanDetail>, successMsg?: string, stillCurrent?: () => boolean) => {
     if (busy) return undefined;
     const targetProjectPath = projectPath;
     const targetPlanId = detail?.id ?? "";
@@ -253,7 +256,11 @@ export function StoryPlanPanel({
     try {
       // Every story-plan command returns the updated tree directly.
       const updated = await action();
-      if (projectPathRef.current === targetProjectPath && selectedPlanIdRef.current === targetPlanId) {
+      if (
+        projectPathRef.current === targetProjectPath
+        && selectedPlanIdRef.current === targetPlanId
+        && (!stillCurrent || stillCurrent())
+      ) {
         setDetail(updated);
       }
       bumpRefresh();
@@ -291,6 +298,7 @@ export function StoryPlanPanel({
       setDetail(created);
       // The selection effect must keep this returned detail, not clear it.
       loadedDetailKeyRef.current = `${targetProjectPath}:${created.id}`;
+      editSessionRef.current += 1;
       setSelectedPlanId(created.id);
       await refreshPlans();
       showToast("Story plan created.");
@@ -322,6 +330,7 @@ export function StoryPlanPanel({
     if (!detail || !planDraft.name.trim()) { showToast("The story plan needs a name."); return; }
     const saveProjectPath = projectPath;
     const savePlanId = detail.id;
+    const saveSession = editSessionRef.current;
     const stored = {
       name: detail.projectName,
       logline: detail.logline ?? "",
@@ -357,10 +366,14 @@ export function StoryPlanPanel({
       logline: nextDraft.logline,
       synopsis: nextDraft.synopsis,
       status: nextDraft.status,
-    }), "The plan remembers.");
+    }), "The plan remembers.", () => editSessionRef.current === saveSession);
     if (!saved) return;
     // Only the edit session that issued the save may rebase its baselines.
-    if (projectPathRef.current !== saveProjectPath || selectedPlanIdRef.current !== savePlanId) return;
+    if (
+      projectPathRef.current !== saveProjectPath
+      || selectedPlanIdRef.current !== savePlanId
+      || editSessionRef.current !== saveSession
+    ) return;
     // Later edits compare against the values this save stored, not pre-save text.
     const savedValues: Record<PlanDraftField, string> = {
       name: saved.projectName,
