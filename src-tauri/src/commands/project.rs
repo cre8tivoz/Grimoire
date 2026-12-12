@@ -44,6 +44,17 @@ pub fn project_create(request: ProjectCreateRequest) -> CommandResult<ProjectMet
             if super::has_project_metadata(&project_dir) {
                 return Err(existing_project_error(&project_dir));
             }
+            // Resume only a folder a Grimoire attempt left behind: a demo marker,
+            // a live claim, or an empty folder. Anything else is not ours.
+            let resumable_entry = project_dir.join(DEMO_MARKER_FILE).is_file()
+                || project_dir.join(CREATE_LOCK_FILE).is_file()
+                || folder_is_empty(&project_dir);
+            if !resumable_entry {
+                return Err(format!(
+                    "{} already exists and is not a Grimoire project.",
+                    project_dir.display()
+                ));
+            }
             fs::create_dir_all(&project_dir).map_err(|error| {
                 format!(
                     "Could not create project folder at {}: {error}",
@@ -140,6 +151,12 @@ fn create_lock_file(lock_path: &std::path::Path, token: &str) -> std::io::Result
     Ok(())
 }
 
+fn folder_is_empty(project_dir: &std::path::Path) -> bool {
+    fs::read_dir(project_dir)
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(false)
+}
+
 fn lock_is_stale(lock_path: &std::path::Path) -> bool {
     fs::metadata(lock_path)
         .and_then(|metadata| metadata.modified())
@@ -193,30 +210,34 @@ pub fn project_demo_open() -> CommandResult<ProjectMetadata> {
     let project_dir = super::default_projects_dir()?
         .join(super::project_folder_name("Grimoire Demo"));
     let project_dir = super::validate_project_dir(project_dir)?;
+    // Hold the claim for metadata work and seeding, so a concurrent Load Demo
+    // cannot initialise the same database twice.
+    let lock_token = acquire_create_lock(&project_dir)?;
+    let outcome = load_demo_locked(&project_dir);
+    release_create_lock(&project_dir, &lock_token);
+    outcome
+}
+
+fn load_demo_locked(project_dir: &std::path::Path) -> CommandResult<ProjectMetadata> {
     let not_demo = || {
         format!(
             "{} is not the Grimoire Demo project.",
             project_dir.display()
         )
     };
-    // A completed demo opens. A folder without metadata is completed by the
-    // request that holds the creation lock. No directory is ever removed.
-    let metadata = if super::has_project_metadata(&project_dir) {
-        let metadata = super::read_metadata(&project_dir)?;
+    let metadata = if super::has_project_metadata(project_dir) {
+        let metadata = super::read_metadata(project_dir)?;
         if metadata.name != "Grimoire Demo" {
             return Err(not_demo());
         }
         // A demo made before the marker existed is migrated, not reseeded blindly.
-        write_demo_marker(&project_dir, true)?;
+        write_demo_marker(project_dir, true)?;
         metadata
     } else {
         if !project_dir.join(DEMO_MARKER_FILE).is_file() {
             return Err(not_demo());
         }
-        let lock_token = acquire_create_lock(&project_dir)?;
-        let metadata = super::load_or_create_metadata(&project_dir, "Grimoire Demo");
-        release_create_lock(&project_dir, &lock_token);
-        metadata?
+        super::load_or_create_metadata(project_dir, "Grimoire Demo")?
     };
     if metadata.name != "Grimoire Demo" {
         return Err(not_demo());
