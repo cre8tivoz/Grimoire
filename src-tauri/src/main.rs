@@ -30,6 +30,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             project_cmds::app_ping,
             project_cmds::project_create,
+            project_cmds::project_demo_open,
             project_cmds::project_open,
             project_cmds::project_get_metadata,
             db_init_cmds::db_init,

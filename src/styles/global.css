@@ -1573,6 +1573,28 @@ select:focus-visible,
   gap: 8px;
 }
 
+.project-picker-location {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.project-picker-location .button {
+  width: auto;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.project-picker-location-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--parchment-faint);
+}
+
 /* The generic `.project-picker-actions .button { width: 100% }` rule would
    otherwise let this submit button consume the row and squash the input to a
    few pixels. Inside the create row the button sizes to its content and the

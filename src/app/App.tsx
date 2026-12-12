@@ -3,10 +3,10 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   BookOpenText, ChevronLeft, ChevronRight, Feather,
   Loader2, Moon, SunMedium, Plus, Archive, FileText,
-  AlertTriangle, X, Search, Settings, Download, ScrollText,
+  AlertTriangle, X, Search, Settings, Download, ScrollText, FolderOpen,
 } from "lucide-react";
 import {
-  createProject, createDemoProject, openProject,
+  createProject, createDemoProject, openDemoProject, openProject,
   recordRecentProject, getRecentProjects, removeRecentProject, compactPath,
   describeError, type ProjectMetadata, type RecentProject,
 } from "./project";
@@ -122,6 +122,7 @@ export function App() {
 
   // Project picker state
   const [pickerName, setPickerName] = useState("");
+  const [pickerParentDir, setPickerParentDir] = useState("");
 
   // UI prefs
   const [leftOpen, setLeftOpen] = useState(true);
@@ -259,17 +260,29 @@ export function App() {
   }, [activeItem, editorContent, editorTitle, loadedItemId, project, refreshTree, saveState]);
 
   // Project handlers
-  const handleCreateProject = useCallback(async (name: string) => {
-    if (!name.trim()) return;
+  const handleCreateProject = useCallback(async (name: string, parentDir?: string) => {
+    if (!name.trim()) return false;
     try {
-      const metadata = await createProject(name.trim());
+      const metadata = await createProject(name.trim(), parentDir);
       await loadProjectIntoWorkspace(metadata);
+      return true;
     } catch (error) {
       // A dead button with no message is the worst possible failure mode.
       console.error("[Grimoire] project_create failed:", error);
       showToast(describeError(error));
+      return false;
     }
   }, [loadProjectIntoWorkspace, showToast]);
+
+  const handleChooseProjectLocation = useCallback(async () => {
+    try {
+      const selected = await open({ directory: true, multiple: false, title: "Choose Project Location" });
+      if (selected && typeof selected === "string") setPickerParentDir(selected);
+    } catch (error) {
+      console.error("[Grimoire] project location picker failed:", error);
+      showToast(describeError(error));
+    }
+  }, [showToast]);
 
   const handleOpenProject = useCallback(async () => {
     try {
@@ -289,6 +302,18 @@ export function App() {
       const metadata = await createDemoProject();
       await loadProjectIntoWorkspace(metadata);
     } catch (error) {
+      // A demo from an earlier run already exists: open it, do not report a collision.
+      if (String(error).includes("already exists")) {
+        try {
+          const metadata = await openDemoProject();
+          await loadProjectIntoWorkspace(metadata);
+          return;
+        } catch (openError) {
+          console.error("[Grimoire] demo project open failed:", openError);
+          showToast(describeError(openError));
+          return;
+        }
+      }
       console.error("[Grimoire] demo project creation failed:", error);
       showToast(describeError(error));
     }
@@ -532,12 +557,31 @@ export function App() {
 
             <div className="project-picker-actions">
               <div className="project-picker-create">
+                <div className="project-picker-location">
+                  <button
+                    className="button button-secondary"
+                    type="button"
+                    onClick={() => void handleChooseProjectLocation()}
+                  >
+                    <FolderOpen size={15} aria-hidden="true" /> Choose location
+                  </button>
+                  <span
+                    className="project-picker-location-path"
+                    title={pickerParentDir || "Documents/Grimoire Projects"}
+                  >
+                    {pickerParentDir ? compactPath(pickerParentDir) : "Default: Documents/Grimoire Projects"}
+                  </span>
+                </div>
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
                     if (pickerName.trim()) {
-                      await handleCreateProject(pickerName.trim());
-                      setPickerName("");
+                      const created = await handleCreateProject(pickerName.trim(), pickerParentDir || undefined);
+                      // Keep the name and location so a retry uses the same folder.
+                      if (created) {
+                        setPickerName("");
+                        setPickerParentDir("");
+                      }
                     }
                   }}
                 >
