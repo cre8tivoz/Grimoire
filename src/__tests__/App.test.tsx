@@ -14,7 +14,7 @@ describe("App Header and Panel Accessibility", () => {
     vi.resetAllMocks();
     mockInvoke.mockImplementation((cmd: string) => {
       if (cmd === "app_ping") return Promise.resolve("pong");
-      if (cmd === "project_create") return Promise.resolve({
+      if (cmd === "project_create" || cmd === "project_demo_open") return Promise.resolve({
         name: "Grimoire Demo",
         appVersion: "1.0.0",
         schemaVersion: 1,
@@ -233,7 +233,6 @@ describe("App Header and Panel Accessibility", () => {
         request: {
           name: "Second Book",
           parentDir: "/test/Projects",
-          seedDemoData: false,
         },
       });
     });
@@ -259,34 +258,15 @@ describe("App Header and Panel Accessibility", () => {
     expect(screen.getByPlaceholderText("Project name")).toHaveValue("Second Book");
   });
 
-  it("opens an existing demo instead of reporting a collision", async () => {
+  it("opens the demo with one command, without creating a project", async () => {
     const user = userEvent.setup();
-    const defaultImpl = mockInvoke.getMockImplementation()!;
-    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
-      if (cmd === "project_create") {
-        return Promise.reject("A project already exists at /test/demo.grimoire. Open it instead.");
-      }
-      if (cmd === "project_demo_open") {
-        return Promise.resolve({
-          name: "Grimoire Demo",
-          appVersion: "1.0.0",
-          schemaVersion: 1,
-          projectPath: "/test/demo.grimoire",
-          databasePath: "/test/demo.grimoire/db.sqlite",
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        });
-      }
-      return defaultImpl(cmd, args);
-    });
-
     render(<App />);
     await user.click(screen.getByRole("button", { name: /Load Demo/i }));
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("project_demo_open");
     });
+    expect(mockInvoke).not.toHaveBeenCalledWith("project_create", expect.anything());
     expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
-    expect(screen.queryByText(/already exists/)).not.toBeInTheDocument();
   });
 });

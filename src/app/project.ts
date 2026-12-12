@@ -27,26 +27,12 @@ export async function createProject(name: string, parentDir?: string): Promise<P
     request: {
       name,
       parentDir: parentDir ?? null,
-      seedDemoData: false,
     },
   });
 }
 
 /**
- * Create a new project pre-loaded with demo data for exploration.
- */
-export async function createDemoProject(): Promise<ProjectMetadata> {
-  return invoke<ProjectMetadata>("project_create", {
-    request: {
-      name: "Grimoire Demo",
-      parentDir: null,
-      seedDemoData: true,
-    },
-  });
-}
-
-/**
- * Open the demo project that an earlier run already created.
+ * Open or create the demo project in the app data folder.
  */
 export async function openDemoProject(): Promise<ProjectMetadata> {
   return invoke<ProjectMetadata>("project_demo_open");

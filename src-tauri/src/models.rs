@@ -13,7 +13,6 @@ pub use crate::ai::AiProviderKind;
 pub struct ProjectCreateRequest {
     pub name: String,
     pub parent_dir: Option<String>,
-    pub seed_demo_data: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
