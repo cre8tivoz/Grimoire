@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StoryPlanPanel } from "../features/storyplan/StoryPlanPanel";
 import * as storyplanApp from "../app/storyplan";
@@ -12,6 +12,7 @@ vi.mock("../app/storyplan", async () => {
     listStoryPlans: vi.fn(),
     getStoryPlan: vi.fn(),
     listStoryCandidates: vi.fn().mockResolvedValue([]),
+    createStoryPlan: vi.fn(),
   };
 });
 
@@ -193,5 +194,56 @@ describe("StoryPlanPanel accessibility", () => {
     expect(generateBtn).toBeInTheDocument();
     expect(generateBtn).toHaveAttribute("title", "Generate variants for plan");
     expect(generateBtn).toHaveAttribute("aria-busy", "false");
+  });
+
+  it("creates a plan through the in-app prompt dialog", async () => {
+    const user = userEvent.setup();
+
+    vi.mocked(storyplanApp.listStoryPlans).mockResolvedValue({ plans: [] });
+    vi.mocked(storyplanApp.getStoryPlan).mockResolvedValue({
+      id: "plan_new",
+      projectName: "Act One",
+      logline: null,
+      synopsis: null,
+      status: "draft",
+      createdAt: "",
+      updatedAt: "",
+      scenes: [],
+    });
+    vi.mocked(storyplanApp.createStoryPlan).mockResolvedValue({
+      id: "plan_new",
+      projectName: "Act One",
+      logline: null,
+      synopsis: null,
+      status: "draft",
+      createdAt: "",
+      updatedAt: "",
+      scenes: [],
+    });
+
+    render(
+      <StoryPlanPanel
+        projectPath="/test/project.grimoire"
+        vaultItems={[]}
+        showToast={noop}
+        onOpenLinkedItem={noop}
+        providers={["ollama"]}
+        activeProvider="ollama"
+        providerSettings={null}
+        providerModels={null}
+        onProviderChange={noop}
+        onRefreshModels={noop}
+      />
+    );
+
+    await user.click(await screen.findByRole("button", { name: "New story plan" }));
+    expect(screen.getByRole("dialog", { name: "New story plan" })).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Name"), "Act One");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => {
+      expect(storyplanApp.createStoryPlan).toHaveBeenCalledWith("/test/project.grimoire", "Act One");
+    });
+    expect(screen.queryByRole("dialog", { name: "New story plan" })).not.toBeInTheDocument();
   });
 });

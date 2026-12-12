@@ -17,6 +17,7 @@ import {
   type StoryPlanStatus, type StorySceneWithBeats,
 } from "../../app/storyplan";
 import type { AiProviderKind, AiProviderSettings, AiProviderModelsResponse } from "../../app/ai";
+import { usePromptDialog } from "../../app/PromptDialog";
 import { CandidateReview } from "./CandidateReview";
 import { RegeneratePanel } from "./RegeneratePanel";
 
@@ -101,6 +102,7 @@ export function StoryPlanPanel({
   const [refreshKey, setRefreshKey] = useState(0);
 
   const bumpRefresh = useCallback(() => setRefreshKey((k) => k + 1), []);
+  const { ask: askText, dialog: promptDialog } = usePromptDialog();
 
   // Linkable Vault items: chapters and scenes only (the two-layer bridge)
   const linkableItems = vaultItems.filter((item) => item.itemType === "chapter" || item.itemType === "scene");
@@ -177,11 +179,16 @@ export function StoryPlanPanel({
 
   const handleCreatePlan = useCallback(async () => {
     if (busy) return;
-    const name = window.prompt("Name this story plan:");
-    if (!name?.trim()) return;
+    const name = await askText({
+      title: "New story plan",
+      label: "Name",
+      placeholder: "Name this story plan",
+      confirmLabel: "Create",
+    });
+    if (!name) return;
     setBusy(true);
     try {
-      const created = await createStoryPlan(projectPath, name.trim());
+      const created = await createStoryPlan(projectPath, name);
       setDetail(created);
       setSelectedPlanId(created.id);
       await refreshPlans();
@@ -191,7 +198,7 @@ export function StoryPlanPanel({
     } finally {
       setBusy(false);
     }
-  }, [busy, projectPath, refreshPlans, showToast]);
+  }, [busy, projectPath, refreshPlans, showToast, askText]);
 
   const handleDeletePlan = useCallback(async () => {
     if (!detail || busy) return;
@@ -222,11 +229,16 @@ export function StoryPlanPanel({
 
   const handleCreateScene = useCallback(async () => {
     if (!detail || busy) return; // busy guard (Codex catch: this path bypasses run())
-    const title = window.prompt("Title for the new scene:");
-    if (!title?.trim()) return;
+    const title = await askText({
+      title: "New scene",
+      label: "Title",
+      placeholder: "Title for the new scene",
+      confirmLabel: "Add scene",
+    });
+    if (!title) return;
     setBusy(true);
     try {
-      const updated = await createStoryScene(projectPath, detail.id, title.trim());
+      const updated = await createStoryScene(projectPath, detail.id, title);
       setDetail(updated);
       // Expand the freshly created scene — read it from the RETURNED tree,
       // not the stale `detail` closure (self-review catch, post-merge).
@@ -238,7 +250,7 @@ export function StoryPlanPanel({
     } finally {
       setBusy(false);
     }
-  }, [busy, detail, projectPath, showToast]);
+  }, [busy, detail, projectPath, showToast, askText]);
 
   const handleDeleteScene = useCallback((sceneId: string, title: string) => {
     if (!window.confirm(`Delete scene "${title}" and its beats?`)) return;
@@ -258,11 +270,17 @@ export function StoryPlanPanel({
   }, [sceneDraft, projectPath, run, showToast]);
 
   const handleCreateBeat = useCallback(async (sceneId: string) => {
-    const content = window.prompt("What happens in this beat?");
-    if (!content?.trim()) return;
-    await run(() => createStoryBeat(projectPath, sceneId, content.trim()), "Beat added.");
+    const content = await askText({
+      title: "New beat",
+      label: "What happens?",
+      placeholder: "What happens in this beat?",
+      confirmLabel: "Add beat",
+      multiline: true,
+    });
+    if (!content) return;
+    await run(() => createStoryBeat(projectPath, sceneId, content), "Beat added.");
     setExpandedSceneIds((prev) => new Set(prev).add(sceneId));
-  }, [projectPath, run]);
+  }, [projectPath, run, askText]);
 
   const handleDeleteBeat = useCallback((beatId: string) => {
     if (!window.confirm("Delete this beat?")) return;
@@ -627,6 +645,7 @@ export function StoryPlanPanel({
           </div>
         </div>
       ) : null}
+      {promptDialog}
     </div>
   );
 }
