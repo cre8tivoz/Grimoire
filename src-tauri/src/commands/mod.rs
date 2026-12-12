@@ -176,8 +176,18 @@ pub fn write_metadata(metadata: &ProjectMetadata) -> CommandResult<()> {
     let metadata_path = project_dir.join(METADATA_FILE);
     let raw = serde_json::to_string_pretty(metadata)
         .map_err(|error| format!("Could not serialize project metadata: {error}"))?;
-    fs::write(&metadata_path, raw)
-        .map_err(|error| format!("Could not write project metadata: {error}"))
+    // Write beside the target and rename it into place, so a reader never sees
+    // a truncated metadata file.
+    let temp_path = project_dir.join(format!(
+        "{METADATA_FILE}.tmp-{}",
+        crate::helpers::timestamp_nanos()
+    ));
+    fs::write(&temp_path, raw)
+        .map_err(|error| format!("Could not write project metadata: {error}"))?;
+    fs::rename(&temp_path, &metadata_path).map_err(|error| {
+        let _ = fs::remove_file(&temp_path);
+        format!("Could not write project metadata: {error}")
+    })
 }
 
 pub fn initialise_database(

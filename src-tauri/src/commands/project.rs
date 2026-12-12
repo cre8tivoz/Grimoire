@@ -264,8 +264,9 @@ fn open_existing_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMet
     outcome
 }
 
-/// Build the demo in a staging folder and rename it into place. The final path
-/// is never a half-made demo, and an existing unmarked folder is never reused.
+/// Build the demo in a staging folder, then publish it with an exclusive
+/// create. The final path is never replaced, and an existing unmarked folder is
+/// never reused.
 fn create_demo_atomically(project_dir: &std::path::Path) -> CommandResult<ProjectMetadata> {
     let parent = project_dir.parent().ok_or_else(|| {
         format!(
@@ -289,32 +290,82 @@ fn create_demo_atomically(project_dir: &std::path::Path) -> CommandResult<Projec
             project_dir.display()
         )
     })?;
-    let build = (|| {
-        write_demo_marker(&staging_dir)?;
-        let metadata = super::load_or_create_metadata(&staging_dir, DEMO_PROJECT_NAME)?;
-        super::initialise_database(&metadata, true)
-    })();
-    if let Err(error) = build {
+
+    let outcome = build_staged_demo(&staging_dir)
+        .and_then(|()| publish_staged_demo(&staging_dir, project_dir));
+    if outcome.is_err() {
         let _ = fs::remove_dir_all(&staging_dir);
-        return Err(error);
     }
-    if let Err(error) = fs::rename(&staging_dir, project_dir) {
-        let _ = fs::remove_dir_all(&staging_dir);
-        // Another writer can make the final folder first. Accept it only if it
-        // is a marked demo; otherwise report the collision.
-        if project_dir.exists() {
-            return open_existing_demo(project_dir);
+    outcome
+}
+
+fn build_staged_demo(staging_dir: &std::path::Path) -> CommandResult<()> {
+    write_demo_marker(staging_dir)?;
+    let metadata = super::load_or_create_metadata(staging_dir, DEMO_PROJECT_NAME)?;
+    super::initialise_database(&metadata, true).map(|_| ())
+}
+
+/// Reserve the final folder with an exclusive create, then move the staged
+/// files in under the creation lock. A reader sees either a marked, locked
+/// folder (busy) or a complete demo. The final folder is never replaced.
+fn publish_staged_demo(
+    staging_dir: &std::path::Path,
+    project_dir: &std::path::Path,
+) -> CommandResult<ProjectMetadata> {
+    match fs::create_dir(project_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            // Another writer made the path first. Run the full ownership checks
+            // instead of trusting this path, including the symlink check.
+            return open_or_create_demo(project_dir);
         }
-        return Err(format!(
-            "Could not finish the demo folder at {}: {error}",
-            project_dir.display()
-        ));
+        Err(error) => {
+            return Err(format!(
+                "Could not create the demo folder at {}: {error}",
+                project_dir.display()
+            ));
+        }
     }
-    // The files were written under the staging path. Re-anchor them to the
-    // final path before the app opens the project.
-    let metadata = super::read_metadata(project_dir)?;
-    super::write_metadata(&metadata)?;
-    super::initialise_database(&metadata, false)
+    let outcome = (|| {
+        let lock_token = acquire_create_lock(project_dir)?;
+        let result = (|| {
+            let entries = fs::read_dir(staging_dir).map_err(|error| {
+                format!(
+                    "Could not finish the demo folder at {}: {error}",
+                    project_dir.display()
+                )
+            })?;
+            for entry in entries {
+                let entry = entry.map_err(|error| {
+                    format!(
+                        "Could not finish the demo folder at {}: {error}",
+                        project_dir.display()
+                    )
+                })?;
+                fs::rename(entry.path(), project_dir.join(entry.file_name())).map_err(
+                    |error| {
+                        format!(
+                            "Could not finish the demo folder at {}: {error}",
+                            project_dir.display()
+                        )
+                    },
+                )?;
+            }
+            // The staged metadata named the staging folder. Re-anchor it to the
+            // final path and save it atomically.
+            let metadata = super::read_metadata(project_dir)?;
+            super::write_metadata(&metadata)?;
+            super::initialise_database(&metadata, false)
+        })();
+        release_create_lock(project_dir, &lock_token);
+        result
+    })();
+    if outcome.is_err() {
+        // This call created the folder and held its claim, so it is ours to
+        // remove after a failed publish.
+        let _ = fs::remove_dir_all(project_dir);
+    }
+    outcome
 }
 
 #[tauri::command]
