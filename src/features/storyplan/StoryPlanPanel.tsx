@@ -23,6 +23,7 @@ import { RegeneratePanel } from "./RegeneratePanel";
 
 const BEAT_TYPES: StoryBeatType[] = ["action", "dialogue", "revelation", "conflict", "transition", "other"];
 const PLAN_STATUSES: StoryPlanStatus[] = ["draft", "outline", "drafting", "revision", "done"];
+const PLAN_FIELDS: PlanDraftField[] = ["name", "logline", "synopsis", "status"];
 
 type PlanDraftField = "name" | "logline" | "synopsis" | "status";
 
@@ -152,9 +153,20 @@ export function StoryPlanPanel({
     return () => { cancelled = true; };
   }, [refreshPlans, showToast]);
 
-  // Load detail when selection changes
+  // Load detail when selection changes. Clear the old detail at once so the
+  // previous plan's form is not editable while the new plan loads (or fails).
+  const loadedDetailKeyRef = useRef("");
   useEffect(() => {
-    if (!selectedPlanId) { setDetail(null); return; }
+    if (!selectedPlanId) {
+      loadedDetailKeyRef.current = "";
+      setDetail(null);
+      return;
+    }
+    const key = `${projectPath}:${selectedPlanId}`;
+    if (loadedDetailKeyRef.current !== key) {
+      loadedDetailKeyRef.current = key;
+      setDetail(null);
+    }
     let cancelled = false;
     async function load() {
       try {
@@ -233,22 +245,27 @@ export function StoryPlanPanel({
 
   // ── Mutations (every call returns the updated detail tree) ──
 
-  const run = useCallback(async (action: () => Promise<unknown>, successMsg?: string) => {
-    if (busy) return;
+  const run = useCallback(async (action: () => Promise<StoryPlanDetail>, successMsg?: string) => {
+    if (busy) return undefined;
+    const targetProjectPath = projectPath;
+    const targetPlanId = detail?.id ?? "";
     setBusy(true);
     try {
-      const result = await action();
-      if (result && typeof result === "object" && "plan" in (result as Record<string, unknown>)) {
-        setDetail(result as StoryPlanDetail);
+      // Every story-plan command returns the updated tree directly.
+      const updated = await action();
+      if (projectPathRef.current === targetProjectPath && selectedPlanIdRef.current === targetPlanId) {
+        setDetail(updated);
       }
       bumpRefresh();
       if (successMsg) showToast(successMsg);
+      return updated;
     } catch (err) {
       showToast(describeError(err));
+      return undefined;
     } finally {
       setBusy(false);
     }
-  }, [busy, showToast, bumpRefresh]);
+  }, [busy, detail?.id, projectPath, showToast, bumpRefresh]);
 
   const handleCreatePlan = useCallback(async () => {
     if (busy) return;
@@ -299,14 +316,54 @@ export function StoryPlanPanel({
     }
   }, [busy, detail, projectPath, showToast]);
 
-  const handleSavePlan = useCallback(() => {
+  const handleSavePlan = useCallback(async () => {
     if (!detail || !planDraft.name.trim()) { showToast("The story plan needs a name."); return; }
-    void run(() => updateStoryPlan(projectPath, detail.id, {
-      projectName: planDraft.name.trim(),
-      logline: planDraft.logline,
-      synopsis: planDraft.synopsis,
-      status: planDraft.status,
+    const stored = {
+      name: detail.projectName,
+      logline: detail.logline ?? "",
+      synopsis: detail.synopsis ?? "",
+      status: detail.status,
+    };
+    const nextDraft = { ...planDraft };
+    const conflicts = PLAN_FIELDS.filter((field) => {
+      if (!dirtyPlanFieldsRef.current.has(field)) return false;
+      const current = nextDraft[field].trim();
+      return stored[field] !== current && stored[field] !== dirtyPlanBaselinesRef.current[field];
+    });
+    if (conflicts.length > 0) {
+      // Another writer (for example an accepted candidate) changed this text.
+      const keepDraft = window.confirm(
+        "This plan changed since you started editing. Keep your draft and replace the stored text? Choose Cancel to use the stored text."
+      );
+      if (!keepDraft) {
+        for (const field of conflicts) {
+          if (field === "name") nextDraft.name = stored.name;
+          else if (field === "logline") nextDraft.logline = stored.logline;
+          else if (field === "synopsis") nextDraft.synopsis = stored.synopsis;
+          else nextDraft.status = stored.status;
+          dirtyPlanFieldsRef.current.delete(field);
+          delete dirtyPlanBaselinesRef.current[field];
+        }
+        setPlanDraft(nextDraft);
+      }
+    }
+    const saved = await run(() => updateStoryPlan(projectPath, detail.id, {
+      projectName: nextDraft.name.trim(),
+      logline: nextDraft.logline,
+      synopsis: nextDraft.synopsis,
+      status: nextDraft.status,
     }), "The plan remembers.");
+    if (!saved) return;
+    // Later edits compare against the values this save stored, not pre-save text.
+    const savedValues: Record<PlanDraftField, string> = {
+      name: saved.projectName,
+      logline: saved.logline ?? "",
+      synopsis: saved.synopsis ?? "",
+      status: saved.status,
+    };
+    for (const field of PLAN_FIELDS) {
+      if (dirtyPlanFieldsRef.current.has(field)) dirtyPlanBaselinesRef.current[field] = savedValues[field];
+    }
   }, [detail, planDraft, projectPath, run, showToast]);
 
   const handleCreateScene = useCallback(async () => {

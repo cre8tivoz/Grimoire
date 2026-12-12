@@ -14,6 +14,7 @@ vi.mock("../app/storyplan", async () => {
     listStoryCandidates: vi.fn().mockResolvedValue([]),
     createStoryPlan: vi.fn(),
     createStoryBeat: vi.fn(),
+    updateStoryPlan: vi.fn(),
   };
 });
 
@@ -398,6 +399,88 @@ describe("StoryPlanPanel accessibility", () => {
 
     expect(await screen.findByText("Alice enters.")).toBeInTheDocument();
     expect(screen.getByLabelText("Synopsis")).toHaveValue("Accepted synopsis");
+  });
+
+  it("rebaselines after a save so a restored draft is not overwritten", async () => {
+    const user = userEvent.setup();
+    const plan: storyplanApp.StoryPlanDetail = {
+      id: "plan_1",
+      projectName: "Test Project",
+      logline: "Test logline",
+      synopsis: "Original synopsis",
+      status: "draft",
+      createdAt: "",
+      updatedAt: "",
+      scenes: [{
+        id: "scene_1",
+        planId: "plan_1",
+        title: "The Meeting",
+        setting: "Cafe",
+        summary: "Two characters talk",
+        sortOrder: 0,
+        createdAt: "",
+        updatedAt: "",
+        linkedItemId: null,
+        beats: [],
+      }],
+    };
+
+    vi.mocked(storyplanApp.listStoryPlans).mockResolvedValue({ plans: [plan] });
+    vi.mocked(storyplanApp.getStoryPlan).mockResolvedValue(plan);
+    vi.mocked(storyplanApp.updateStoryPlan).mockResolvedValue({ ...plan, synopsis: "Saved synopsis" });
+    vi.mocked(storyplanApp.createStoryBeat).mockResolvedValue({
+      ...plan,
+      synopsis: "Accepted synopsis",
+      scenes: [{
+        ...plan.scenes[0],
+        beats: [{
+          id: "beat_new",
+          sceneId: "scene_1",
+          content: "Alice enters.",
+          beatType: "action",
+          locked: false,
+          characters: null,
+          sortOrder: 0,
+          createdAt: "",
+          updatedAt: "",
+        }],
+      }],
+    });
+
+    render(
+      <StoryPlanPanel
+        projectPath="/test/project.grimoire"
+        vaultItems={[]}
+        showToast={noop}
+        onOpenLinkedItem={noop}
+        providers={["ollama"]}
+        activeProvider="ollama"
+        providerSettings={null}
+        providerModels={null}
+        onProviderChange={noop}
+        onRefreshModels={noop}
+      />
+    );
+
+    await user.click(await screen.findByRole("button", { name: /^Test Project/ }));
+    const synopsisInput = screen.getByLabelText("Synopsis");
+    await user.clear(synopsisInput);
+    await user.type(synopsisInput, "Saved synopsis");
+    await user.click(screen.getByRole("button", { name: "Save Plan" }));
+    await waitFor(() => expect(storyplanApp.updateStoryPlan).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save Plan" })).not.toBeDisabled());
+
+    // Restore the pre-save text: that is a new edit against the saved value.
+    await user.clear(synopsisInput);
+    await user.type(synopsisInput, "Original synopsis");
+
+    await user.click(screen.getByText("The Meeting"));
+    await user.click(screen.getByRole("button", { name: 'New beat in "The Meeting"' }));
+    await user.type(screen.getByLabelText("What happens?"), "Alice enters.");
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByText("Alice enters.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Synopsis")).toHaveValue("Original synopsis");
   });
 
   it("drops a stale plan list when the project changes mid-request", async () => {
