@@ -36,7 +36,7 @@ pub fn projects_dir_from(
         .or(user_profile)
         .or_else(|| match (home_drive, home_path) {
             (Some(drive), Some(path)) => {
-                let mut joined = OsString::from(drive);
+                let mut joined = drive;
                 joined.push(path);
                 Some(joined)
             }
