@@ -3,6 +3,7 @@ use std::io::Write;
 
 const CREATE_LOCK_FILE: &str = ".creating.lock";
 const CREATE_LOCK_STALE_SECS: u64 = 60;
+const DEMO_MARKER_FILE: &str = ".grimoire-demo";
 
 #[tauri::command]
 pub fn app_ping() -> &'static str {
@@ -65,11 +66,26 @@ pub fn project_create(request: ProjectCreateRequest) -> CommandResult<ProjectMet
         release_create_lock(&project_dir, &lock_token);
         return Err(existing_project_error(&project_dir));
     }
-    let outcome = super::load_or_create_metadata(&project_dir, &request.name).and_then(|metadata| {
-        super::initialise_database(&metadata, request.seed_demo_data.unwrap_or(false))
-    });
+    let seed_demo_data = request.seed_demo_data.unwrap_or(false);
+    let outcome = write_demo_marker(&project_dir, seed_demo_data)
+        .and_then(|()| super::load_or_create_metadata(&project_dir, &request.name))
+        .and_then(|metadata| super::initialise_database(&metadata, seed_demo_data));
     release_create_lock(&project_dir, &lock_token);
     outcome
+}
+
+/// Mark a folder as created by Load Demo. The marker is written before the
+/// metadata, so recovery can tell a demo from a user project with the same name.
+fn write_demo_marker(project_dir: &std::path::Path, seed_demo_data: bool) -> CommandResult<()> {
+    if !seed_demo_data {
+        return Ok(());
+    }
+    fs::write(project_dir.join(DEMO_MARKER_FILE), b"demo").map_err(|error| {
+        format!(
+            "Could not mark project folder at {}: {error}",
+            project_dir.display()
+        )
+    })
 }
 
 fn existing_project_error(project_dir: &std::path::Path) -> String {
@@ -84,7 +100,12 @@ fn create_lock_file(lock_path: &std::path::Path, token: &str) -> std::io::Result
         .write(true)
         .create_new(true)
         .open(lock_path)?;
-    file.write_all(token.as_bytes())
+    if let Err(error) = file.write_all(token.as_bytes()) {
+        // The lock is ours because the exclusive create succeeded.
+        let _ = fs::remove_file(lock_path);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn lock_is_stale(lock_path: &std::path::Path) -> bool {
@@ -140,23 +161,30 @@ pub fn project_demo_open() -> CommandResult<ProjectMetadata> {
     let project_dir = super::default_projects_dir()?
         .join(super::project_folder_name("Grimoire Demo"));
     let project_dir = super::validate_project_dir(project_dir)?;
+    // Only a folder that Load Demo created carries the marker, so an ordinary
+    // project with the same name is never opened or seeded here.
+    if !project_dir.join(DEMO_MARKER_FILE).is_file() {
+        return Err(format!(
+            "{} is not the Grimoire Demo project.",
+            project_dir.display()
+        ));
+    }
     // A completed demo opens. A folder without metadata is completed by the
     // request that holds the creation lock. No directory is ever removed.
     let metadata = if super::has_project_metadata(&project_dir) {
-        let metadata = super::read_metadata(&project_dir)?;
-        if metadata.name != "Grimoire Demo" {
-            return Err(format!(
-                "{} is not the Grimoire Demo project.",
-                project_dir.display()
-            ));
-        }
-        metadata
+        super::read_metadata(&project_dir)?
     } else {
         let lock_token = acquire_create_lock(&project_dir)?;
         let metadata = super::load_or_create_metadata(&project_dir, "Grimoire Demo");
         release_create_lock(&project_dir, &lock_token);
         metadata?
     };
+    if metadata.name != "Grimoire Demo" {
+        return Err(format!(
+            "{} is not the Grimoire Demo project.",
+            project_dir.display()
+        ));
+    }
     super::initialise_database(&metadata, true)
 }
 
