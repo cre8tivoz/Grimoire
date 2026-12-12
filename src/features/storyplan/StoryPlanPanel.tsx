@@ -106,6 +106,11 @@ export function StoryPlanPanel({
   /** Selected plan, read after an async prompt to catch a selector change. */
   const selectedPlanIdRef = useRef(selectedPlanId);
   useEffect(() => { selectedPlanIdRef.current = selectedPlanId; }, [selectedPlanId]);
+  /** Project path, read after an async prompt to catch a project switch. */
+  const projectPathRef = useRef(projectPath);
+  useEffect(() => { projectPathRef.current = projectPath; }, [projectPath]);
+  /** Plan id already copied into the form, so detail refreshes keep the draft. */
+  const syncedPlanIdRef = useRef("");
 
   // Linkable Vault items: chapters and scenes only (the two-layer bridge)
   const linkableItems = vaultItems.filter((item) => item.itemType === "chapter" || item.itemType === "scene");
@@ -150,9 +155,15 @@ export function StoryPlanPanel({
     return () => { cancelled = true; };
   }, [selectedPlanId, projectPath, showToast]);
 
-  // Sync plan draft when detail arrives
+  // Sync the plan draft when a different plan arrives. Beat and scene writes
+  // also refresh `detail`; syncing on every change would wipe unsaved edits.
   useEffect(() => {
-    if (!detail) return;
+    if (!detail) {
+      syncedPlanIdRef.current = "";
+      return;
+    }
+    if (syncedPlanIdRef.current === detail.id) return;
+    syncedPlanIdRef.current = detail.id;
     setPlanDraft({
       name: detail.projectName,
       logline: detail.logline ?? "",
@@ -182,6 +193,7 @@ export function StoryPlanPanel({
 
   const handleCreatePlan = useCallback(async () => {
     if (busy) return;
+    const targetProjectPath = projectPath;
     const name = await askText({
       title: "New story plan",
       label: "Name",
@@ -189,9 +201,17 @@ export function StoryPlanPanel({
       confirmLabel: "Create",
     });
     if (!name) return;
+    if (projectPathRef.current !== targetProjectPath) {
+      showToast("Project changed. Nothing was added.");
+      return;
+    }
     setBusy(true);
     try {
-      const created = await createStoryPlan(projectPath, name);
+      const created = await createStoryPlan(targetProjectPath, name);
+      if (projectPathRef.current !== targetProjectPath) {
+        showToast("The plan was added to the previous project.");
+        return;
+      }
       setDetail(created);
       setSelectedPlanId(created.id);
       await refreshPlans();
@@ -233,6 +253,7 @@ export function StoryPlanPanel({
   const handleCreateScene = useCallback(async () => {
     if (!detail || busy) return; // busy guard (Codex catch: this path bypasses run())
     const planId = detail.id;
+    const targetProjectPath = projectPath;
     const title = await askText({
       title: "New scene",
       label: "Title",
@@ -240,14 +261,14 @@ export function StoryPlanPanel({
       confirmLabel: "Add scene",
     });
     if (!title) return;
-    if (selectedPlanIdRef.current !== planId) {
-      showToast("Plan changed. Nothing was added.");
+    if (projectPathRef.current !== targetProjectPath || selectedPlanIdRef.current !== planId) {
+      showToast("Project or plan changed. Nothing was added.");
       return;
     }
     setBusy(true);
     try {
-      const updated = await createStoryScene(projectPath, planId, title);
-      if (selectedPlanIdRef.current !== planId) {
+      const updated = await createStoryScene(targetProjectPath, planId, title);
+      if (projectPathRef.current !== targetProjectPath || selectedPlanIdRef.current !== planId) {
         showToast("The scene was added to the previous plan.");
         return;
       }
@@ -284,6 +305,7 @@ export function StoryPlanPanel({
   const handleCreateBeat = useCallback(async (sceneId: string) => {
     if (!detail || busy) return;
     const planId = detail.id;
+    const targetProjectPath = projectPath;
     const content = await askText({
       title: "New beat",
       label: "What happens?",
@@ -292,14 +314,14 @@ export function StoryPlanPanel({
       multiline: true,
     });
     if (!content) return;
-    if (selectedPlanIdRef.current !== planId) {
-      showToast("Plan changed. Nothing was added.");
+    if (projectPathRef.current !== targetProjectPath || selectedPlanIdRef.current !== planId) {
+      showToast("Project or plan changed. Nothing was added.");
       return;
     }
     setBusy(true);
     try {
-      const updated = await createStoryBeat(projectPath, sceneId, content);
-      if (selectedPlanIdRef.current !== planId) {
+      const updated = await createStoryBeat(targetProjectPath, sceneId, content);
+      if (projectPathRef.current !== targetProjectPath || selectedPlanIdRef.current !== planId) {
         showToast("The beat was added to the previous plan.");
         return;
       }

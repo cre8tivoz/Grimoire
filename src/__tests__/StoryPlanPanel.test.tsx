@@ -13,6 +13,7 @@ vi.mock("../app/storyplan", async () => {
     getStoryPlan: vi.fn(),
     listStoryCandidates: vi.fn().mockResolvedValue([]),
     createStoryPlan: vi.fn(),
+    createStoryBeat: vi.fn(),
   };
 });
 
@@ -245,5 +246,64 @@ describe("StoryPlanPanel accessibility", () => {
       expect(storyplanApp.createStoryPlan).toHaveBeenCalledWith("/test/project.grimoire", "Act One");
     });
     expect(screen.queryByRole("dialog", { name: "New story plan" })).not.toBeInTheDocument();
+  });
+
+  it("keeps an unsaved plan draft when a beat is added", async () => {
+    const user = userEvent.setup();
+    const plan: storyplanApp.StoryPlanDetail = {
+      id: "plan_1",
+      projectName: "Test Project",
+      logline: "Test logline",
+      synopsis: "Test synopsis",
+      status: "draft",
+      createdAt: "",
+      updatedAt: "",
+      scenes: [{
+        id: "scene_1",
+        planId: "plan_1",
+        title: "The Meeting",
+        setting: "Cafe",
+        summary: "Two characters talk",
+        sortOrder: 0,
+        createdAt: "",
+        updatedAt: "",
+        linkedItemId: null,
+        beats: [],
+      }],
+    };
+
+    vi.mocked(storyplanApp.listStoryPlans).mockResolvedValue({ plans: [plan] });
+    vi.mocked(storyplanApp.getStoryPlan).mockResolvedValue(plan);
+    vi.mocked(storyplanApp.createStoryBeat).mockResolvedValue(plan);
+
+    render(
+      <StoryPlanPanel
+        projectPath="/test/project.grimoire"
+        vaultItems={[]}
+        showToast={noop}
+        onOpenLinkedItem={noop}
+        providers={["ollama"]}
+        activeProvider="ollama"
+        providerSettings={null}
+        providerModels={null}
+        onProviderChange={noop}
+        onRefreshModels={noop}
+      />
+    );
+
+    // Open the plan form and type a name that is not saved yet.
+    await user.click(await screen.findByRole("button", { name: /^Test Project/ }));
+    const nameInput = screen.getByLabelText("Name");
+    await user.clear(nameInput);
+    await user.type(nameInput, "Unsaved title");
+
+    // Add a beat; the refreshed detail must not reset the plan draft.
+    await user.click(screen.getByText("The Meeting"));
+    await user.click(screen.getByRole("button", { name: 'New beat in "The Meeting"' }));
+    await user.type(screen.getByLabelText("What happens?"), "Alice enters.");
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(storyplanApp.createStoryBeat).toHaveBeenCalled());
+    expect(screen.getByLabelText("Name")).toHaveValue("Unsaved title");
   });
 });
