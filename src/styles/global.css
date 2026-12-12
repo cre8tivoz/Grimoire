@@ -1214,6 +1214,25 @@ select:focus-visible,
   box-shadow: 0 24px 90px rgba(0, 0, 0, 0.48);
 }
 
+.prompt-panel {
+  width: min(440px, calc(100vw - 48px));
+}
+
+.prompt-panel h2 {
+  font-size: 26px;
+}
+
+.prompt-field {
+  display: grid;
+  gap: 8px;
+}
+
+.prompt-panel .inline-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .onboarding-panel .dismiss {
   position: absolute;
   top: 14px;

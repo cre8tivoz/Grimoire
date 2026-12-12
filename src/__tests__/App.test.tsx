@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const mockInvoke = vi.fn();
@@ -60,6 +60,11 @@ describe("App Header and Panel Accessibility", () => {
       });
       if (cmd === "storyplan_list") return Promise.resolve({ plans: [] });
       if (cmd === "storyplan_candidate_list") return Promise.resolve([]);
+      if (cmd === "db_create_vault_node") return Promise.resolve({
+        id: "wing-2",
+        nodeType: "wing",
+        tree: { wings: [], itemCount: 0 },
+      });
       if (cmd === "get_ai_engine_status") return Promise.resolve({ provider: "ollama", activeModel: "llama3" });
       if (cmd === "list_banned_words") return Promise.resolve([]);
       return Promise.resolve([]);
@@ -182,5 +187,31 @@ describe("App Header and Panel Accessibility", () => {
     expect(screen.queryByText("Old Tale")).not.toBeInTheDocument();
     expect(screen.getByText('Removed "Old Tale" from recent projects.')).toBeInTheDocument();
     expect(localStorage.getItem("grimoire.recent.projects")).toBe("[]");
+  });
+
+  it("creates a Vault node through the in-app prompt dialog", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+    await user.click(screen.getByRole("button", { name: "Create root wing" }));
+
+    expect(await screen.findByRole("dialog", { name: "New wing" })).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Name"), "North Wing");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => {
+      const call = mockInvoke.mock.calls.find(([cmd]) => cmd === "db_create_vault_node");
+      expect(call?.[1]).toMatchObject({
+        request: {
+          projectPath: "/test/demo.grimoire",
+          nodeType: "wing",
+          name: "North Wing",
+          itemType: "note",
+        },
+      });
+    });
+    expect(screen.queryByRole("dialog", { name: "New wing" })).not.toBeInTheDocument();
+    expect(screen.getByText("Created wing: North Wing")).toBeInTheDocument();
   });
 });
