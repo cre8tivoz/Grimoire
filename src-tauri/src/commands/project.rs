@@ -7,6 +7,7 @@ const CREATE_LOCK_STALE_SECS: u64 = 60;
 const DEMO_MARKER_FILE: &str = ".grimoire-demo";
 const DEMO_PROJECT_NAME: &str = "Grimoire Demo";
 const DEMO_STAGING_PREFIX: &str = ".grimoire-demo-staging-";
+const DEMO_FAILED_PREFIX: &str = ".grimoire-demo-failed-";
 
 #[tauri::command]
 pub fn app_ping() -> &'static str {
@@ -324,6 +325,16 @@ fn create_demo_atomically(project_dir: &std::path::Path) -> CommandResult<Projec
     outcome
 }
 
+fn folder_has_only_lock(project_dir: &std::path::Path) -> bool {
+    fs::read_dir(project_dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .all(|entry| entry.file_name().to_str() == Some(CREATE_LOCK_FILE))
+        })
+        .unwrap_or(false)
+}
+
 fn build_staged_demo(staging_dir: &std::path::Path) -> CommandResult<()> {
     write_demo_marker(staging_dir)?;
     let metadata = super::load_or_create_metadata(staging_dir, DEMO_PROJECT_NAME)?;
@@ -351,9 +362,24 @@ fn publish_staged_demo(
             ));
         }
     }
+    publish_reserved_folder(staging_dir, project_dir)
+}
+
+/// Fill a folder this call has just created. The claim is taken before any
+/// write, and a folder another creator filled in the gap is left untouched.
+fn publish_reserved_folder(
+    staging_dir: &std::path::Path,
+    project_dir: &std::path::Path,
+) -> CommandResult<ProjectMetadata> {
     // If the claim is already held, another creator owns this folder. Leave it
     // alone; this call has nothing to clean up.
     let lock_token = acquire_create_lock(project_dir)?;
+    // The folder was empty when we reserved it. If an ordinary creator finished
+    // in the gap, it owns the folder: never mark or overwrite it.
+    if super::has_project_metadata(project_dir) || !folder_has_only_lock(project_dir) {
+        release_create_lock(project_dir, &lock_token);
+        return Err(existing_project_error(project_dir));
+    }
     let result = (|| {
             // Mark the reserved folder at once, so another Load Demo sees a
             // busy demo instead of an unmarked folder while the files move.
@@ -392,9 +418,17 @@ fn publish_staged_demo(
     })();
     if result.is_err() {
         // This call created the folder and holds its claim, so it is ours to
-        // remove. Do this before the release, so no reader can open a folder
-        // that is about to be deleted.
-        let _ = fs::remove_dir_all(project_dir);
+        // remove. Move it off the demo path first, so no reader can acquire a
+        // claim inside a folder that is about to disappear.
+        if let Some(parent) = project_dir.parent() {
+            let failed_dir = parent.join(format!(
+                "{DEMO_FAILED_PREFIX}{}",
+                crate::helpers::timestamp_nanos()
+            ));
+            if fs::rename(project_dir, &failed_dir).is_ok() {
+                let _ = fs::remove_dir_all(&failed_dir);
+            }
+        }
     }
     release_create_lock(project_dir, &lock_token);
     result
@@ -512,6 +546,35 @@ mod tests {
             "grimoire_demo_{label}_test_{}.grimoire",
             crate::helpers::timestamp_nanos()
         ))
+    }
+
+    #[test]
+    fn demo_publish_refuses_a_folder_that_became_a_project() {
+        let parent = demo_test_dir("publish_race");
+        let project_dir = parent.join("Grimoire Demo.grimoire");
+        let staging_dir = parent.join("staging.grimoire");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::create_dir_all(&staging_dir).unwrap();
+        let metadata = ProjectMetadata {
+            name: DEMO_PROJECT_NAME.to_string(),
+            app_version: "1.0.0".to_string(),
+            schema_version: 1,
+            project_path: project_dir.to_string_lossy().to_string(),
+            database_path: project_dir
+                .join("grimoire.sqlite")
+                .to_string_lossy()
+                .to_string(),
+            created_at: "1".to_string(),
+            updated_at: "1".to_string(),
+        };
+        super::super::write_metadata(&metadata).unwrap();
+
+        let err = publish_reserved_folder(&staging_dir, &project_dir).unwrap_err();
+        assert!(err.contains("already exists"));
+        assert!(project_dir.join("metadata.json").is_file());
+        assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
+
+        let _ = fs::remove_dir_all(&parent);
     }
 
     #[test]
