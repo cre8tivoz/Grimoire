@@ -190,14 +190,15 @@ export function StoryPlanPanel({
       if (isNewContext) return storedDraft;
       const dirty = dirtyPlanFieldsRef.current;
       const next = { ...current };
+      // The backend trims plan text, so compare against the trimmed draft.
       if (dirty.has("name")) {
-        if (storedDraft.name === current.name) dirty.delete("name");
+        if (storedDraft.name === current.name.trim()) dirty.delete("name");
       } else next.name = storedDraft.name;
       if (dirty.has("logline")) {
-        if (storedDraft.logline === current.logline) dirty.delete("logline");
+        if (storedDraft.logline === current.logline.trim()) dirty.delete("logline");
       } else next.logline = storedDraft.logline;
       if (dirty.has("synopsis")) {
-        if (storedDraft.synopsis === current.synopsis) dirty.delete("synopsis");
+        if (storedDraft.synopsis === current.synopsis.trim()) dirty.delete("synopsis");
       } else next.synopsis = storedDraft.synopsis;
       if (dirty.has("status")) {
         if (storedDraft.status === current.status) dirty.delete("status");
