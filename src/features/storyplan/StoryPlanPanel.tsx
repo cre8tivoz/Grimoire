@@ -6,7 +6,7 @@ import {
   ArrowDown, ArrowUp, ChevronDown, ChevronRight, Film, Link2, Pencil, Plus,
   ScrollText, Shield, ShieldCheck, Trash2, X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { describeError } from "../../app/project";
 import type { VaultItemNode } from "../../app/vault";
 import {
@@ -17,6 +17,7 @@ import {
   type StoryPlanStatus, type StorySceneWithBeats,
 } from "../../app/storyplan";
 import type { AiProviderKind, AiProviderSettings, AiProviderModelsResponse } from "../../app/ai";
+import { usePromptDialog } from "../../app/PromptDialog";
 import { CandidateReview } from "./CandidateReview";
 import { RegeneratePanel } from "./RegeneratePanel";
 
@@ -101,6 +102,15 @@ export function StoryPlanPanel({
   const [refreshKey, setRefreshKey] = useState(0);
 
   const bumpRefresh = useCallback(() => setRefreshKey((k) => k + 1), []);
+  const { ask: askText, dialog: promptDialog } = usePromptDialog();
+  /** Selected plan, read after an async prompt to catch a selector change. */
+  const selectedPlanIdRef = useRef(selectedPlanId);
+  useEffect(() => { selectedPlanIdRef.current = selectedPlanId; }, [selectedPlanId]);
+  /** Project path, read after an async prompt to catch a project switch. */
+  const projectPathRef = useRef(projectPath);
+  useEffect(() => { projectPathRef.current = projectPath; }, [projectPath]);
+  /** Plan id already copied into the form, so detail refreshes keep the draft. */
+  const syncedPlanIdRef = useRef("");
 
   // Linkable Vault items: chapters and scenes only (the two-layer bridge)
   const linkableItems = vaultItems.filter((item) => item.itemType === "chapter" || item.itemType === "scene");
@@ -145,9 +155,15 @@ export function StoryPlanPanel({
     return () => { cancelled = true; };
   }, [selectedPlanId, projectPath, showToast]);
 
-  // Sync plan draft when detail arrives
+  // Sync the plan draft when a different plan arrives. Beat and scene writes
+  // also refresh `detail`; syncing on every change would wipe unsaved edits.
   useEffect(() => {
-    if (!detail) return;
+    if (!detail) {
+      syncedPlanIdRef.current = "";
+      return;
+    }
+    if (syncedPlanIdRef.current === detail.id) return;
+    syncedPlanIdRef.current = detail.id;
     setPlanDraft({
       name: detail.projectName,
       logline: detail.logline ?? "",
@@ -177,11 +193,25 @@ export function StoryPlanPanel({
 
   const handleCreatePlan = useCallback(async () => {
     if (busy) return;
-    const name = window.prompt("Name this story plan:");
-    if (!name?.trim()) return;
+    const targetProjectPath = projectPath;
+    const name = await askText({
+      title: "New story plan",
+      label: "Name",
+      placeholder: "Name this story plan",
+      confirmLabel: "Create",
+    });
+    if (!name) return;
+    if (projectPathRef.current !== targetProjectPath) {
+      showToast("Project changed. Nothing was added.");
+      return;
+    }
     setBusy(true);
     try {
-      const created = await createStoryPlan(projectPath, name.trim());
+      const created = await createStoryPlan(targetProjectPath, name);
+      if (projectPathRef.current !== targetProjectPath) {
+        showToast("The plan was added to the previous project.");
+        return;
+      }
       setDetail(created);
       setSelectedPlanId(created.id);
       await refreshPlans();
@@ -191,7 +221,7 @@ export function StoryPlanPanel({
     } finally {
       setBusy(false);
     }
-  }, [busy, projectPath, refreshPlans, showToast]);
+  }, [busy, projectPath, refreshPlans, showToast, askText]);
 
   const handleDeletePlan = useCallback(async () => {
     if (!detail || busy) return;
@@ -222,11 +252,26 @@ export function StoryPlanPanel({
 
   const handleCreateScene = useCallback(async () => {
     if (!detail || busy) return; // busy guard (Codex catch: this path bypasses run())
-    const title = window.prompt("Title for the new scene:");
-    if (!title?.trim()) return;
+    const planId = detail.id;
+    const targetProjectPath = projectPath;
+    const title = await askText({
+      title: "New scene",
+      label: "Title",
+      placeholder: "Title for the new scene",
+      confirmLabel: "Add scene",
+    });
+    if (!title) return;
+    if (projectPathRef.current !== targetProjectPath || selectedPlanIdRef.current !== planId) {
+      showToast("Project or plan changed. Nothing was added.");
+      return;
+    }
     setBusy(true);
     try {
-      const updated = await createStoryScene(projectPath, detail.id, title.trim());
+      const updated = await createStoryScene(targetProjectPath, planId, title);
+      if (projectPathRef.current !== targetProjectPath || selectedPlanIdRef.current !== planId) {
+        showToast("The scene was added to the previous plan.");
+        return;
+      }
       setDetail(updated);
       // Expand the freshly created scene — read it from the RETURNED tree,
       // not the stale `detail` closure (self-review catch, post-merge).
@@ -238,7 +283,7 @@ export function StoryPlanPanel({
     } finally {
       setBusy(false);
     }
-  }, [busy, detail, projectPath, showToast]);
+  }, [busy, detail, projectPath, showToast, askText]);
 
   const handleDeleteScene = useCallback((sceneId: string, title: string) => {
     if (!window.confirm(`Delete scene "${title}" and its beats?`)) return;
@@ -258,11 +303,38 @@ export function StoryPlanPanel({
   }, [sceneDraft, projectPath, run, showToast]);
 
   const handleCreateBeat = useCallback(async (sceneId: string) => {
-    const content = window.prompt("What happens in this beat?");
-    if (!content?.trim()) return;
-    await run(() => createStoryBeat(projectPath, sceneId, content.trim()), "Beat added.");
-    setExpandedSceneIds((prev) => new Set(prev).add(sceneId));
-  }, [projectPath, run]);
+    if (!detail || busy) return;
+    const planId = detail.id;
+    const targetProjectPath = projectPath;
+    const content = await askText({
+      title: "New beat",
+      label: "What happens?",
+      placeholder: "What happens in this beat?",
+      confirmLabel: "Add beat",
+      multiline: true,
+    });
+    if (!content) return;
+    if (projectPathRef.current !== targetProjectPath || selectedPlanIdRef.current !== planId) {
+      showToast("Project or plan changed. Nothing was added.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const updated = await createStoryBeat(targetProjectPath, sceneId, content);
+      if (projectPathRef.current !== targetProjectPath || selectedPlanIdRef.current !== planId) {
+        showToast("The beat was added to the previous plan.");
+        return;
+      }
+      setDetail(updated);
+      bumpRefresh();
+      setExpandedSceneIds((prev) => new Set(prev).add(sceneId));
+      showToast("Beat added.");
+    } catch (err) {
+      showToast(describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [askText, bumpRefresh, busy, detail, projectPath, showToast]);
 
   const handleDeleteBeat = useCallback((beatId: string) => {
     if (!window.confirm("Delete this beat?")) return;
@@ -627,6 +699,7 @@ export function StoryPlanPanel({
           </div>
         </div>
       ) : null}
+      {promptDialog}
     </div>
   );
 }
