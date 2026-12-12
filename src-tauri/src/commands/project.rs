@@ -6,6 +6,7 @@ const CREATE_LOCK_FILE: &str = ".creating.lock";
 const CREATE_LOCK_STALE_SECS: u64 = 60;
 const DEMO_MARKER_FILE: &str = ".grimoire-demo";
 const DEMO_PROJECT_NAME: &str = "Grimoire Demo";
+const DEMO_STAGING_PREFIX: &str = ".grimoire-demo-staging-";
 
 #[tauri::command]
 pub fn app_ping() -> &'static str {
@@ -124,24 +125,6 @@ fn is_regular_file(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-/// A demo folder is ours when the marker proves it, or when it is new and
-/// holds only our creation lock.
-fn demo_folder_is_ours(project_dir: &std::path::Path) -> bool {
-    if is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
-        return true;
-    }
-    if super::has_project_metadata(project_dir) {
-        return false;
-    }
-    fs::read_dir(project_dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .all(|entry| entry.file_name().to_str() == Some(CREATE_LOCK_FILE))
-        })
-        .unwrap_or(false)
-}
-
 fn not_demo_error(project_dir: &std::path::Path) -> String {
     format!(
         "{} is not the Grimoire Demo project. Open it from Open Existing Project instead.",
@@ -236,61 +219,102 @@ fn demo_project_dir(app: &tauri::AppHandle) -> CommandResult<PathBuf> {
 #[tauri::command]
 pub fn project_demo_open(app: tauri::AppHandle) -> CommandResult<ProjectMetadata> {
     let project_dir = demo_project_dir(&app)?;
-    prepare_demo_dir(&project_dir)?;
-    let project_dir = super::validate_project_dir(project_dir)?;
-    // Hold the claim for metadata work and seeding, so two Load Demo clicks
-    // cannot initialise the same database at the same time.
-    let lock_token = acquire_create_lock(&project_dir)?;
-    let outcome = open_or_create_demo(&project_dir);
-    release_create_lock(&project_dir, &lock_token);
-    outcome
+    open_or_create_demo(&project_dir)
 }
 
-/// Create the demo folder, or accept an existing folder only when it carries
-/// our marker. A foreign folder is left untouched, with no lock file written.
-fn prepare_demo_dir(project_dir: &std::path::Path) -> CommandResult<()> {
-    if let Some(parent) = project_dir.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            format!(
-                "Could not create the demo folder at {}: {error}",
-                project_dir.display()
-            )
-        })?;
-    }
-    match fs::create_dir(project_dir) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if demo_folder_is_ours(project_dir) {
-                Ok(())
-            } else {
-                Err(not_demo_error(project_dir))
-            }
+fn open_or_create_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMetadata> {
+    match fs::symlink_metadata(project_dir) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            Err(not_demo_error(project_dir))
+        }
+        Ok(_) => open_existing_demo(project_dir),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            create_demo_atomically(project_dir)
         }
         Err(error) => Err(format!(
-            "Could not create the demo folder at {}: {error}",
+            "Could not inspect the demo folder at {}: {error}",
             project_dir.display()
         )),
     }
 }
 
-fn open_or_create_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMetadata> {
-    let metadata = if super::has_project_metadata(project_dir) {
-        if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
-            return Err(not_demo_error(project_dir));
+/// Open a finished demo. The marker must exist before the path is validated or
+/// a lock is written, so a foreign folder is never touched.
+fn open_existing_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMetadata> {
+    if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
+        return Err(not_demo_error(project_dir));
+    }
+    let project_dir = super::validate_project_dir(project_dir.to_path_buf())?;
+    // Hold the claim for metadata work and seeding, so two Load Demo clicks
+    // cannot initialise the same database at the same time.
+    let lock_token = acquire_create_lock(&project_dir)?;
+    let outcome = (|| {
+        let metadata = if super::has_project_metadata(&project_dir) {
+            let metadata = super::read_metadata(&project_dir)?;
+            if metadata.name != DEMO_PROJECT_NAME {
+                return Err(not_demo_error(&project_dir));
+            }
+            metadata
+        } else {
+            super::load_or_create_metadata(&project_dir, DEMO_PROJECT_NAME)?
+        };
+        super::initialise_database(&metadata, true)
+    })();
+    release_create_lock(&project_dir, &lock_token);
+    outcome
+}
+
+/// Build the demo in a staging folder and rename it into place. The final path
+/// is never a half-made demo, and an existing unmarked folder is never reused.
+fn create_demo_atomically(project_dir: &std::path::Path) -> CommandResult<ProjectMetadata> {
+    let parent = project_dir.parent().ok_or_else(|| {
+        format!(
+            "Could not create the demo folder at {}: the parent folder is missing.",
+            project_dir.display()
+        )
+    })?;
+    fs::create_dir_all(parent).map_err(|error| {
+        format!(
+            "Could not create the demo folder at {}: {error}",
+            project_dir.display()
+        )
+    })?;
+    let staging_dir = parent.join(format!(
+        "{DEMO_STAGING_PREFIX}{}",
+        crate::helpers::timestamp_nanos()
+    ));
+    fs::create_dir(&staging_dir).map_err(|error| {
+        format!(
+            "Could not create the demo folder at {}: {error}",
+            project_dir.display()
+        )
+    })?;
+    let build = (|| {
+        write_demo_marker(&staging_dir)?;
+        let metadata = super::load_or_create_metadata(&staging_dir, DEMO_PROJECT_NAME)?;
+        super::initialise_database(&metadata, true)
+    })();
+    if let Err(error) = build {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&staging_dir, project_dir) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        // Another writer can make the final folder first. Accept it only if it
+        // is a marked demo; otherwise report the collision.
+        if project_dir.exists() {
+            return open_existing_demo(project_dir);
         }
-        let metadata = super::read_metadata(project_dir)?;
-        if metadata.name != DEMO_PROJECT_NAME {
-            return Err(not_demo_error(project_dir));
-        }
-        metadata
-    } else {
-        if !demo_folder_is_ours(project_dir) {
-            return Err(not_demo_error(project_dir));
-        }
-        write_demo_marker(project_dir)?;
-        super::load_or_create_metadata(project_dir, DEMO_PROJECT_NAME)?
-    };
-    super::initialise_database(&metadata, true)
+        return Err(format!(
+            "Could not finish the demo folder at {}: {error}",
+            project_dir.display()
+        ));
+    }
+    // The files were written under the staging path. Re-anchor them to the
+    // final path before the app opens the project.
+    let metadata = super::read_metadata(project_dir)?;
+    super::write_metadata(&metadata)?;
+    super::initialise_database(&metadata, false)
 }
 
 #[tauri::command]
@@ -380,12 +404,10 @@ mod tests {
     }
 
     fn demo_test_dir(label: &str) -> PathBuf {
-        let project_dir = std::env::temp_dir().join(format!(
-            "grimoire_demo_{label}_test_{}",
+        std::env::temp_dir().join(format!(
+            "grimoire_demo_{label}_test_{}.grimoire",
             crate::helpers::timestamp_nanos()
-        ));
-        fs::create_dir_all(&project_dir).unwrap();
-        project_dir
+        ))
     }
 
     #[test]
@@ -394,6 +416,7 @@ mod tests {
 
         let first = open_or_create_demo(&project_dir).unwrap();
         assert_eq!(first.name, DEMO_PROJECT_NAME);
+        assert_eq!(PathBuf::from(&first.project_path), project_dir);
         assert!(project_dir.join(DEMO_MARKER_FILE).is_file());
 
         let second = open_or_create_demo(&project_dir).unwrap();
@@ -403,8 +426,50 @@ mod tests {
     }
 
     #[test]
+    fn demo_open_refuses_an_empty_unmarked_folder() {
+        let project_dir = demo_test_dir("empty");
+        fs::create_dir_all(&project_dir).unwrap();
+
+        let err = open_or_create_demo(&project_dir).unwrap_err();
+        assert!(err.contains("not the Grimoire Demo"));
+        assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
+
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn demo_open_refuses_a_folder_with_only_a_creation_lock() {
+        let project_dir = demo_test_dir("lock_only");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::write(project_dir.join(CREATE_LOCK_FILE), "other").unwrap();
+
+        let err = open_or_create_demo(&project_dir).unwrap_err();
+        assert!(err.contains("not the Grimoire Demo"));
+        assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
+
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn demo_open_refuses_a_symlinked_demo_folder() {
+        let real_dir = demo_test_dir("symlink_real");
+        open_or_create_demo(&real_dir).unwrap();
+        let link_dir = demo_test_dir("symlink_link");
+        std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+        let err = open_or_create_demo(&link_dir).unwrap_err();
+        assert!(err.contains("not the Grimoire Demo"));
+        assert!(real_dir.join(DEMO_MARKER_FILE).is_file());
+
+        let _ = fs::remove_file(&link_dir);
+        let _ = fs::remove_dir_all(&real_dir);
+    }
+
+    #[test]
     fn demo_open_refuses_an_unmarked_folder_with_project_metadata() {
         let project_dir = demo_test_dir("unmarked");
+        fs::create_dir_all(&project_dir).unwrap();
         let metadata = ProjectMetadata {
             name: DEMO_PROJECT_NAME.to_string(),
             app_version: "1.0.0".to_string(),
@@ -429,6 +494,7 @@ mod tests {
     #[test]
     fn demo_open_refuses_a_populated_unmarked_folder() {
         let project_dir = demo_test_dir("foreign");
+        fs::create_dir_all(&project_dir).unwrap();
         fs::write(project_dir.join("notes.txt"), "user notes").unwrap();
 
         let err = open_or_create_demo(&project_dir).unwrap_err();
