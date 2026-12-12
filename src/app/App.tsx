@@ -261,14 +261,16 @@ export function App() {
 
   // Project handlers
   const handleCreateProject = useCallback(async (name: string, parentDir?: string) => {
-    if (!name.trim()) return;
+    if (!name.trim()) return false;
     try {
       const metadata = await createProject(name.trim(), parentDir);
       await loadProjectIntoWorkspace(metadata);
+      return true;
     } catch (error) {
       // A dead button with no message is the worst possible failure mode.
       console.error("[Grimoire] project_create failed:", error);
       showToast(describeError(error));
+      return false;
     }
   }, [loadProjectIntoWorkspace, showToast]);
 
@@ -562,9 +564,12 @@ export function App() {
                   onSubmit={async (e) => {
                     e.preventDefault();
                     if (pickerName.trim()) {
-                      await handleCreateProject(pickerName.trim(), pickerParentDir || undefined);
-                      setPickerName("");
-                      setPickerParentDir("");
+                      const created = await handleCreateProject(pickerName.trim(), pickerParentDir || undefined);
+                      // Keep the name and location so a retry uses the same folder.
+                      if (created) {
+                        setPickerName("");
+                        setPickerParentDir("");
+                      }
                     }
                   }}
                 >
