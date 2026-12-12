@@ -65,16 +65,22 @@ function fallbackDetail(item: VaultItemNode): VaultItemDetail {
 
 const IMPORT_WORD_LIMIT = 10_000;
 
-const VAULT_ITEM_TYPES = ["chapter", "scene", "character", "location", "lore", "note"] as const;
-async function askVaultItemType(askText: ReturnType<typeof usePromptDialog>["ask"]) {
-  const itemType = await askText({
+const VAULT_ITEM_TYPES = [
+  "chapter", "scene", "character", "location", "lore",
+  "timeline", "faction", "research", "note",
+] as const;
+
+function askVaultItemType(askText: ReturnType<typeof usePromptDialog>["ask"]) {
+  return askText({
     title: "New item",
     label: "Item type",
     initialValue: "note",
-    choices: VAULT_ITEM_TYPES.map((type) => ({ value: type, label: type })),
+    choices: VAULT_ITEM_TYPES.map((type) => ({
+      value: type,
+      label: type.charAt(0).toUpperCase() + type.slice(1),
+    })),
     confirmLabel: "Create",
   });
-  return itemType ?? "note";
 }
 
 function prepareImportContent(content: string) {
@@ -125,6 +131,9 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const { ask: askText, dialog: promptDialog } = usePromptDialog();
+  /** Current project path, read after an async prompt to catch a project switch. */
+  const activeProjectPathRef = useRef("");
+  useEffect(() => { activeProjectPathRef.current = project?.projectPath ?? ""; }, [project]);
 
   const vaultFlatItems = useMemo(() => flattenVaultItems(vaultTree), [vaultTree]);
   const activeItem = useMemo(
@@ -305,6 +314,7 @@ export function App() {
   // Create vault node
   const handleCreateNode = useCallback(async (nodeType: "wing" | "hall" | "room" | "drawer" | "item") => {
     if (!project || tauriState !== "awake") { showToast("Open a project first."); return; }
+    const projectPath = project.projectPath;
     const name = await askText({
       title: `New ${nodeType}`,
       label: "Name",
@@ -312,9 +322,22 @@ export function App() {
       confirmLabel: "Create",
     });
     if (!name) return;
-    const itemType = nodeType === "item" ? await askVaultItemType(askText) : undefined;
+    if (activeProjectPathRef.current !== projectPath) {
+      showToast("Project changed. Nothing was created.");
+      return;
+    }
+    const itemType = nodeType === "item" ? await askVaultItemType(askText) : "note";
+    if (!itemType) return;
+    if (activeProjectPathRef.current !== projectPath) {
+      showToast("Project changed. Nothing was created.");
+      return;
+    }
     try {
-      const response = await createVaultNode(project.projectPath, nodeType, name, undefined, undefined, itemType || "note");
+      const response = await createVaultNode(projectPath, nodeType, name, undefined, undefined, itemType);
+      if (activeProjectPathRef.current !== projectPath) {
+        showToast("The item was added to the previous project.");
+        return;
+      }
       setVaultTree(response.tree);
       if (nodeType !== "item") setExpandedNodeIds(prev => new Set([...prev, response.id]));
       if (nodeType === "item") setActiveItemId(response.id);
@@ -339,6 +362,7 @@ export function App() {
   // Create node (for VaultTree — accepts parentId)
   const handleCreateVaultNode = useCallback(async (nodeType: "wing" | "hall" | "room" | "drawer" | "item", parentId?: string) => {
     if (!project || tauriState !== "awake") { showToast("Open a project first."); return; }
+    const projectPath = project.projectPath;
     const name = await askText({
       title: `New ${nodeType}`,
       label: "Name",
@@ -346,9 +370,22 @@ export function App() {
       confirmLabel: "Create",
     });
     if (!name) return;
-    const itemType = nodeType === "item" ? await askVaultItemType(askText) : undefined;
+    if (activeProjectPathRef.current !== projectPath) {
+      showToast("Project changed. Nothing was created.");
+      return;
+    }
+    const itemType = nodeType === "item" ? await askVaultItemType(askText) : "note";
+    if (!itemType) return;
+    if (activeProjectPathRef.current !== projectPath) {
+      showToast("Project changed. Nothing was created.");
+      return;
+    }
     try {
-      const response = await createVaultNode(project.projectPath, nodeType, name, parentId, undefined, itemType || "note");
+      const response = await createVaultNode(projectPath, nodeType, name, parentId, undefined, itemType);
+      if (activeProjectPathRef.current !== projectPath) {
+        showToast("The item was added to the previous project.");
+        return;
+      }
       setVaultTree(response.tree);
       if (nodeType !== "item") setExpandedNodeIds(prev => new Set([...prev, response.id]));
       if (nodeType === "item") setActiveItemId(response.id);

@@ -18,7 +18,10 @@ export type PromptOptions = {
   multiline?: boolean;
 };
 
-type PendingPrompt = PromptOptions & { resolve: (value: string | null) => void };
+type PendingPrompt = PromptOptions & { id: number; resolve: (value: string | null) => void };
+
+const FOCUSABLE =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
 
 function PromptDialog({
   request,
@@ -29,11 +32,18 @@ function PromptDialog({
 }) {
   const [value, setValue] = useState(request.initialValue ?? "");
   const fieldRef = useRef<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null>(null);
+  const panelRef = useRef<HTMLFormElement | null>(null);
 
+  // Focus the field on open, then hand focus back to the control that opened
+  // the prompt. Escape, Cancel and submit all take this path.
   useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const field = fieldRef.current;
     field?.focus();
     if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) field.select();
+    return () => {
+      if (previous && previous !== document.body && document.contains(previous)) previous.focus();
+    };
   }, []);
 
   useEffect(() => {
@@ -41,6 +51,27 @@ function PromptDialog({
       if (event.key === "Escape") {
         event.preventDefault();
         onClose(null);
+        return;
+      }
+      if (event.key !== "Tab") return;
+
+      // Keep Tab inside the dialog. The backdrop blocks the pointer, and this
+      // blocks the keyboard from reaching project and panel controls behind it.
+      const panel = panelRef.current;
+      if (!panel) return;
+      const focusable = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !panel.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !panel.contains(active)) {
+        event.preventDefault();
+        first.focus();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -50,6 +81,9 @@ function PromptDialog({
   const titleId = "prompt-dialog-title";
   const fieldId = "prompt-dialog-field";
   const canSubmit = value.trim().length > 0;
+  const submit = () => {
+    if (canSubmit) onClose(value.trim());
+  };
 
   return (
     <div
@@ -62,10 +96,11 @@ function PromptDialog({
       }}
     >
       <form
+        ref={panelRef}
         className="onboarding-panel prompt-panel"
         onSubmit={(event) => {
           event.preventDefault();
-          if (canSubmit) onClose(value.trim());
+          submit();
         }}
       >
         <button
@@ -102,6 +137,14 @@ function PromptDialog({
               placeholder={request.placeholder}
               ref={(node) => { fieldRef.current = node; }}
               onChange={(event) => setValue(event.target.value)}
+              onKeyDown={(event) => {
+                // Enter submits; Shift+Enter keeps the newline. Skip Enter
+                // while an IME composition is active.
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  submit();
+                }
+              }}
             />
           ) : (
             <input
@@ -135,12 +178,16 @@ function PromptDialog({
 export function usePromptDialog() {
   const [request, setRequest] = useState<PendingPrompt | null>(null);
   const resolveRef = useRef<((value: string | null) => void) | null>(null);
+  const nextIdRef = useRef(0);
 
   const ask = useCallback((options: PromptOptions) => new Promise<string | null>((resolve) => {
     // A second ask while one is open cancels the first, never leaves it hanging.
     resolveRef.current?.(null);
     resolveRef.current = resolve;
-    setRequest({ ...options, resolve });
+    nextIdRef.current += 1;
+    // Each request gets an id, used as the dialog key, so a new request can
+    // never inherit the previous request's draft text.
+    setRequest({ ...options, id: nextIdRef.current, resolve });
   }), []);
 
   const close = useCallback((value: string | null) => {
@@ -152,6 +199,6 @@ export function usePromptDialog() {
 
   return {
     ask,
-    dialog: request ? <PromptDialog request={request} onClose={close} /> : null,
+    dialog: request ? <PromptDialog key={request.id} request={request} onClose={close} /> : null,
   };
 }

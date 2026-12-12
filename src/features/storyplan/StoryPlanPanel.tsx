@@ -6,7 +6,7 @@ import {
   ArrowDown, ArrowUp, ChevronDown, ChevronRight, Film, Link2, Pencil, Plus,
   ScrollText, Shield, ShieldCheck, Trash2, X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { describeError } from "../../app/project";
 import type { VaultItemNode } from "../../app/vault";
 import {
@@ -103,6 +103,9 @@ export function StoryPlanPanel({
 
   const bumpRefresh = useCallback(() => setRefreshKey((k) => k + 1), []);
   const { ask: askText, dialog: promptDialog } = usePromptDialog();
+  /** Selected plan, read after an async prompt to catch a selector change. */
+  const selectedPlanIdRef = useRef(selectedPlanId);
+  useEffect(() => { selectedPlanIdRef.current = selectedPlanId; }, [selectedPlanId]);
 
   // Linkable Vault items: chapters and scenes only (the two-layer bridge)
   const linkableItems = vaultItems.filter((item) => item.itemType === "chapter" || item.itemType === "scene");
@@ -229,6 +232,7 @@ export function StoryPlanPanel({
 
   const handleCreateScene = useCallback(async () => {
     if (!detail || busy) return; // busy guard (Codex catch: this path bypasses run())
+    const planId = detail.id;
     const title = await askText({
       title: "New scene",
       label: "Title",
@@ -236,9 +240,17 @@ export function StoryPlanPanel({
       confirmLabel: "Add scene",
     });
     if (!title) return;
+    if (selectedPlanIdRef.current !== planId) {
+      showToast("Plan changed. Nothing was added.");
+      return;
+    }
     setBusy(true);
     try {
-      const updated = await createStoryScene(projectPath, detail.id, title);
+      const updated = await createStoryScene(projectPath, planId, title);
+      if (selectedPlanIdRef.current !== planId) {
+        showToast("The scene was added to the previous plan.");
+        return;
+      }
       setDetail(updated);
       // Expand the freshly created scene — read it from the RETURNED tree,
       // not the stale `detail` closure (self-review catch, post-merge).
@@ -270,6 +282,8 @@ export function StoryPlanPanel({
   }, [sceneDraft, projectPath, run, showToast]);
 
   const handleCreateBeat = useCallback(async (sceneId: string) => {
+    if (!detail || busy) return;
+    const planId = detail.id;
     const content = await askText({
       title: "New beat",
       label: "What happens?",
@@ -278,9 +292,27 @@ export function StoryPlanPanel({
       multiline: true,
     });
     if (!content) return;
-    await run(() => createStoryBeat(projectPath, sceneId, content), "Beat added.");
-    setExpandedSceneIds((prev) => new Set(prev).add(sceneId));
-  }, [projectPath, run, askText]);
+    if (selectedPlanIdRef.current !== planId) {
+      showToast("Plan changed. Nothing was added.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const updated = await createStoryBeat(projectPath, sceneId, content);
+      if (selectedPlanIdRef.current !== planId) {
+        showToast("The beat was added to the previous plan.");
+        return;
+      }
+      setDetail(updated);
+      bumpRefresh();
+      setExpandedSceneIds((prev) => new Set(prev).add(sceneId));
+      showToast("Beat added.");
+    } catch (err) {
+      showToast(describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [askText, bumpRefresh, busy, detail, projectPath, showToast]);
 
   const handleDeleteBeat = useCallback((beatId: string) => {
     if (!window.confirm("Delete this beat?")) return;
