@@ -361,6 +361,12 @@ fn build_staged_demo(
         .to_string_lossy()
         .to_string();
     super::write_metadata_at(staging_dir, &metadata)?;
+    // The database also stores the paths. Point it at the final folder while
+    // the file is still reachable in staging, then close it before the rename.
+    let connection = rusqlite::Connection::open(staging_dir.join(super::DATABASE_FILE))
+        .map_err(|error| format!("Could not open the staged demo database: {error}"))?;
+    super::schema::upsert_project_metadata(&connection, &metadata)?;
+    drop(connection);
     Ok(metadata)
 }
 
@@ -514,6 +520,18 @@ mod tests {
 
         let second = open_or_create_demo(&project_dir).unwrap();
         assert_eq!(second.project_path, first.project_path);
+
+        let connection =
+            rusqlite::Connection::open(project_dir.join("grimoire.sqlite")).unwrap();
+        let stored_path: String = connection
+            .query_row(
+                "SELECT value FROM project_metadata WHERE key = 'project_path'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(PathBuf::from(stored_path), project_dir);
+        drop(connection);
 
         let _ = fs::remove_dir_all(&project_dir);
     }
