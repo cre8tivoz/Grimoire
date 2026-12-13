@@ -615,6 +615,75 @@ describe("App Header and Panel Accessibility", () => {
     await waitFor(() => expect(screen.getByLabelText("Editor")).toBeEnabled());
   });
 
+  it("does not archive an item whose queued write fails", async () => {
+    const user = userEvent.setup();
+    const editor = await openDemoWithTwoItems(user);
+
+    let releaseWrites: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { releaseWrites = resolve; });
+    const updates: Array<{ itemId: string; content: string }> = [];
+    const archived: string[] = [];
+    let failItemOne = true;
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "db_update_item") {
+        const request = (args as { request: { itemId: string; title: string; content: string } }).request;
+        updates.push({ itemId: request.itemId, content: request.content });
+        await gate;
+        if (request.itemId === "item-1" && failItemOne) {
+          failItemOne = false;
+          throw "Could not write the item";
+        }
+        return {
+          ...request,
+          id: request.itemId,
+          itemType: "chapter",
+          plainText: request.content,
+          wordCount: 2,
+          path: "Main Wing / Main Hall / Main Room / Main Drawer",
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      if (cmd === "db_archive_item") {
+        archived.push((args as { request: { itemId: string } }).request.itemId);
+        return { wings: [], itemCount: 1 };
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    // Item 2's write holds the chain, so item 1's write can only queue.
+    await user.click(screen.getByTitle("Chapter 2"));
+    await waitFor(() => expect(editor).toHaveValue("Second body"));
+    await user.clear(editor);
+    await user.type(editor, "Second edit");
+    await waitFor(() => expect(updates).toHaveLength(1), { timeout: 3000 });
+
+    // Claim item 1's write behind the held one.
+    await user.click(screen.getByTitle("Chapter 1"));
+    await waitFor(() => expect(editor).toHaveValue("First body"));
+    await user.clear(editor);
+    await user.type(editor, "First edit");
+    await user.click(screen.getByTitle("Chapter 1"));
+
+    // The archive flushes, and that queued write fails after the snapshot.
+    await user.click(screen.getByLabelText("Archive Chapter 1"));
+    await waitFor(() => expect(screen.getByLabelText("Editor")).toBeDisabled());
+    await act(async () => { releaseWrites(); });
+
+    // The row is still live, so no archive may run and the edit is kept.
+    expect(await screen.findByText("The item was not archived. Its last edit is not saved yet.")).toBeInTheDocument();
+    expect(archived).toEqual([]);
+    await waitFor(() => expect(screen.getByLabelText("Editor")).toBeEnabled());
+
+    // The next flush writes the kept edit to the live item. Count first: the
+    // failed attempt already recorded its own request.
+    const attempts = updates.length;
+    await user.click(screen.getByTitle("Chapter 2"));
+    await waitFor(() => expect(updates.length).toBeGreaterThan(attempts));
+    expect(updates.at(-1)).toEqual({ itemId: "item-1", content: "First edit" });
+    expect(archived).toEqual([]);
+  });
+
   it("keeps the Co-Writer answer when the active item is archiving", async () => {
     const user = userEvent.setup();
     await openDemoWithTwoItems(user);
