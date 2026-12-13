@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { open } from "@tauri-apps/plugin-dialog";
 
@@ -7,12 +7,29 @@ const mockInvoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: any[]) => mockInvoke(...args) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
+// The close handler is captured so a test can fire a window close request.
+const windowMock = vi.hoisted(() => ({
+  destroy: vi.fn(() => Promise.resolve()),
+  unlisten: vi.fn(),
+  handlers: [] as Array<(event: { preventDefault: () => void }) => Promise<void>>,
+}));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    onCloseRequested: async (handler: (event: { preventDefault: () => void }) => Promise<void>) => {
+      windowMock.handlers.push(handler);
+      return windowMock.unlisten;
+    },
+    destroy: windowMock.destroy,
+  }),
+}));
+
 import { App } from "../app/App";
 
 describe("App Header and Panel Accessibility", () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    mockInvoke.mockImplementation((cmd: string) => {
+    windowMock.handlers.length = 0;
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
       if (cmd === "app_ping") return Promise.resolve("pong");
       if (cmd === "project_create" || cmd === "project_demo_open") return Promise.resolve({
         name: "Grimoire Demo",
@@ -48,6 +65,13 @@ describe("App Header and Panel Accessibility", () => {
                             wordCount: 120,
                             path: "Main Wing / Main Hall / Main Room / Main Drawer / Chapter 1",
                           },
+                          {
+                            id: "item-2",
+                            title: "Chapter 2",
+                            itemType: "chapter",
+                            wordCount: 80,
+                            path: "Main Wing / Main Hall / Main Room / Main Drawer / Chapter 2",
+                          },
                         ],
                       },
                     ],
@@ -57,8 +81,34 @@ describe("App Header and Panel Accessibility", () => {
             ],
           },
         ],
-        itemCount: 1,
+        itemCount: 2,
       });
+      if (cmd === "db_get_item") {
+        const itemId = (args as { itemId?: string } | undefined)?.itemId;
+        const second = itemId === "item-2";
+        return Promise.resolve({
+          id: itemId,
+          title: second ? "Chapter 2" : "Chapter 1",
+          itemType: "chapter",
+          content: second ? "Second body" : "First body",
+          plainText: second ? "Second body" : "First body",
+          wordCount: 2,
+          path: "Main Wing / Main Hall / Main Room / Main Drawer",
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      if (cmd === "db_update_item") {
+        const request = (args as { request: { itemId: string; title: string; content: string } }).request;
+        return Promise.resolve({
+          ...request,
+          id: request.itemId,
+          itemType: "chapter",
+          plainText: request.content,
+          wordCount: request.content.split(/\s+/).filter(Boolean).length,
+          path: "Main Wing / Main Hall / Main Room / Main Drawer",
+          updatedAt: new Date().toISOString(),
+        });
+      }
       if (cmd === "storyplan_list") return Promise.resolve({ plans: [] });
       if (cmd === "storyplan_candidate_list") return Promise.resolve([]);
       if (cmd === "db_create_vault_node") return Promise.resolve({
@@ -268,5 +318,74 @@ describe("App Header and Panel Accessibility", () => {
     });
     expect(mockInvoke).not.toHaveBeenCalledWith("project_create", expect.anything());
     expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
+  });
+
+  async function openDemoWithTwoItems(user: ReturnType<typeof userEvent.setup>) {
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+    for (const label of ["Main Wing", "Main Hall", "Main Room", "Main Drawer"]) {
+      await user.click(await screen.findByLabelText(`Expand ${label}`));
+    }
+    const editor = await screen.findByLabelText("Editor");
+    await waitFor(() => expect(editor).toHaveValue("First body"));
+    return editor;
+  }
+
+  it("writes the last edit before switching to another item", async () => {
+    const user = userEvent.setup();
+    const editor = await openDemoWithTwoItems(user);
+
+    await user.clear(editor);
+    await user.type(editor, "The last line");
+    // Switch well inside the 850 ms autosave pause.
+    await user.click(screen.getByTitle("Chapter 2"));
+
+    await waitFor(() => {
+      const call = mockInvoke.mock.calls.find(([cmd]) => cmd === "db_update_item");
+      expect(call?.[1]).toMatchObject({ request: { itemId: "item-1", content: "The last line" } });
+    });
+    expect(await screen.findByLabelText("Editor")).toHaveValue("Second body");
+  });
+
+  it("writes the last edit before the window closes", async () => {
+    const user = userEvent.setup();
+    const editor = await openDemoWithTwoItems(user);
+
+    await user.clear(editor);
+    await user.type(editor, "One more sentence");
+
+    await waitFor(() => expect(windowMock.handlers.length).toBeGreaterThan(0));
+    const preventDefault = vi.fn();
+    await act(async () => {
+      await windowMock.handlers.at(-1)!({ preventDefault });
+    });
+
+    expect(preventDefault).toHaveBeenCalled();
+    const call = mockInvoke.mock.calls.find(([cmd]) => cmd === "db_update_item");
+    expect(call?.[1]).toMatchObject({ request: { itemId: "item-1", content: "One more sentence" } });
+    expect(windowMock.destroy).toHaveBeenCalled();
+  });
+
+  it("keeps the window open when the last edit fails to save", async () => {
+    const user = userEvent.setup();
+    const editor = await openDemoWithTwoItems(user);
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) =>
+      cmd === "db_update_item"
+        ? Promise.reject("Could not write the item")
+        : defaultImpl(cmd, args),
+    );
+
+    await user.clear(editor);
+    await user.type(editor, "Text that cannot be saved");
+
+    await waitFor(() => expect(windowMock.handlers.length).toBeGreaterThan(0));
+    await act(async () => {
+      await windowMock.handlers.at(-1)!({ preventDefault: vi.fn() });
+    });
+
+    expect(windowMock.destroy).not.toHaveBeenCalled();
+    expect(screen.getByText(/Could not write the item/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Editor")).toHaveValue("Text that cannot be saved");
   });
 });
