@@ -614,6 +614,14 @@ export function App() {
     try {
       // Write the item before it is archived away.
       await flushAutosave();
+      // A failed write puts its edit back, and a new edit can arrive while the
+      // flush runs. An archived row refuses every later write, so that edit
+      // would stay pending and hold the window open forever (#130). Stop here,
+      // while the row is still live, so the writer can save the edit.
+      if (dirtyItemsRef.current.has(key)) {
+        showToast("The item was not archived. Its last edit is not saved yet.");
+        return;
+      }
       const tree = await archiveVaultItem(project.projectPath, itemId);
       // The row is archived, so the snapshot text is final. A pending copy of it
       // needs no write. Text the snapshot did not hold stays pending.
