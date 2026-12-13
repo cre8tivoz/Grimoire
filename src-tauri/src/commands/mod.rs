@@ -23,6 +23,17 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const DATABASE_FILE: &str = "grimoire.sqlite";
 const METADATA_FILE: &str = "metadata.json";
 
+// ── App ──
+
+/// Exit the app after the webview has written its last edit.
+///
+/// The page calls this instead of destroying the window, so the webview holds
+/// no window-destroy permission (#120).
+#[tauri::command]
+pub fn app_exit(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 // ── Project / Database helpers ──
 
 /// Build the default project folder from the home-folder environment values.
