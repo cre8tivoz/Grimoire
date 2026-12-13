@@ -101,6 +101,7 @@ describe("App Header and Panel Accessibility", () => {
         const request = (args as { request: { itemId: string; title: string; content: string } }).request;
         return Promise.resolve({
           ...request,
+          id: request.itemId,
           itemType: "chapter",
           plainText: request.content,
           wordCount: request.content.split(/\s+/).filter(Boolean).length,
@@ -363,5 +364,28 @@ describe("App Header and Panel Accessibility", () => {
     const call = mockInvoke.mock.calls.find(([cmd]) => cmd === "db_update_item");
     expect(call?.[1]).toMatchObject({ request: { itemId: "item-1", content: "One more sentence" } });
     expect(windowMock.destroy).toHaveBeenCalled();
+  });
+
+  it("keeps the window open when the last edit fails to save", async () => {
+    const user = userEvent.setup();
+    const editor = await openDemoWithTwoItems(user);
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) =>
+      cmd === "db_update_item"
+        ? Promise.reject("Could not write the item")
+        : defaultImpl(cmd, args),
+    );
+
+    await user.clear(editor);
+    await user.type(editor, "Text that cannot be saved");
+
+    await waitFor(() => expect(windowMock.handlers.length).toBeGreaterThan(0));
+    await act(async () => {
+      await windowMock.handlers.at(-1)!({ preventDefault: vi.fn() });
+    });
+
+    expect(windowMock.destroy).not.toHaveBeenCalled();
+    expect(screen.getByText(/Could not write the item/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Editor")).toHaveValue("Text that cannot be saved");
   });
 });
