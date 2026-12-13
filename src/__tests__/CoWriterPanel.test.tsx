@@ -8,10 +8,7 @@ vi.mock("lucide-react", () => ({
   BrainCircuit: (props: any) => <span {...props} />,
   ChevronRight: (props: any) => <span {...props} />,
   ChevronDown: (props: any) => <span {...props} />,
-  Upload: (props: any) => <span {...props} />,
   Loader2: (props: any) => <span {...props} />,
-  Clipboard: (props: any) => <span {...props} />,
-  FileText: (props: any) => <span {...props} />,
   Search: (props: any) => <span {...props} />,
   Sparkles: (props: any) => <span {...props} />,
   WandSparkles: (props: any) => <span {...props} />,
@@ -24,7 +21,7 @@ vi.mock("lucide-react", () => ({
   Plus: (props: any) => <span {...props} />,
 }));
 
-const allSections = new Set<ToolSectionId>(["feed", "retrieval", "engine", "cowriter", "wards", "about"]);
+const allSections = new Set<ToolSectionId>(["retrieval", "engine", "cowriter", "wards", "about"]);
 
 const defaultProps = {
   rightCollapsed: false,
@@ -43,12 +40,6 @@ const defaultProps = {
   },
   activeProviderIsCloud: true,
   openToolSectionSet: allSections,
-
-  importTitle: "",
-  importBody: "",
-  importState: "idle" as const,
-  importStatus: "",
-  importProgress: [],
 
   engineState: "idle" as const,
   engineStatus: "",
@@ -75,10 +66,6 @@ const defaultProps = {
   searchResults: [],
 
   onToggleToolSection: vi.fn(),
-  onImportTitleChange: vi.fn(),
-  onImportBodyChange: vi.fn(),
-  onPasteImport: vi.fn(),
-  onFileImport: vi.fn(),
   onRefreshEngine: vi.fn(),
   onProviderTest: vi.fn(),
   onProviderSelection: vi.fn(),
@@ -104,11 +91,12 @@ const defaultProps = {
 };
 
 describe("CoWriterPanel Accessibility", () => {
-  it("renders accessible ARIA labels for feed inputs", () => {
+  it("does not render the unfinished Feed import controls", () => {
     render(<CoWriterPanel {...defaultProps} />);
-    expect(screen.getByLabelText("Import title")).toBeInTheDocument();
-    expect(screen.getByLabelText("Import content")).toBeInTheDocument();
-    expect(screen.getByLabelText("Upload files")).toBeInTheDocument();
+    expect(screen.queryByText("Feed")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Import title")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Import content")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Upload files")).not.toBeInTheDocument();
   });
 
   it("renders accessible ARIA labels for engine inputs", () => {
@@ -138,15 +126,10 @@ describe("CoWriterPanel Accessibility", () => {
     render(
       <CoWriterPanel
         {...defaultProps}
-        importState="working"
         engineState="working"
         cowriterState="working"
       />
     );
-
-    const importBtn = screen.getByRole("button", { name: /importing/i });
-    expect(importBtn).toBeDisabled();
-    expect(importBtn).toHaveAttribute("aria-busy", "true");
 
     const refreshBtn = screen.getByRole("button", { name: /refresh models/i });
     expect(refreshBtn).toBeDisabled();

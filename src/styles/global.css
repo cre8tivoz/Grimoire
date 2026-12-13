@@ -1171,6 +1171,12 @@ select:focus-visible,
   text-transform: uppercase;
 }
 
+/* Read-only project name in Settings (issue #103). */
+.settings-value {
+  margin: 0;
+  font-size: 15px;
+}
+
 .animate-spin {
   animation: spin 900ms linear infinite;
 }

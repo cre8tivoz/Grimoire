@@ -1,7 +1,7 @@
 // src/features/cowriter/CoWriterPanel.tsx
 import {
-  BrainCircuit, ChevronRight, Upload, Loader2, Clipboard,
-  FileText, Search, Sparkles, WandSparkles, Copy, Check, X, ShieldCheck,
+  BrainCircuit, ChevronRight, Loader2,
+  Search, Sparkles, WandSparkles, Copy, Check, X, ShieldCheck,
   Trash2, Info, Plus,
 } from "lucide-react";
 import type {
@@ -25,8 +25,6 @@ interface CoWriterPanelProps {
   activeProviderSettings: AiProviderSettings | null;
   activeProviderIsCloud: boolean;
   openToolSectionSet: Set<ToolSectionId>;
-  // Feed state
-  importTitle: string; importBody: string; importState: AsyncState; importStatus: string; importProgress: string[];
   // Engine state
   engineState: AsyncState; engineStatus: string; engineError: string | null;
   modelDraft: string; modelOptions: string[];
@@ -41,8 +39,6 @@ interface CoWriterPanelProps {
   searchResults: SearchChunkResult[];
   // Handlers
   onToggleToolSection: (id: ToolSectionId) => void;
-  onImportTitleChange: (v: string) => void; onImportBodyChange: (v: string) => void;
-  onPasteImport: (e: React.FormEvent) => void; onFileImport: (files: FileList | null) => void;
   onRefreshEngine: () => void; onProviderTest: () => void;
   onProviderSelection: (p: AiProviderKind) => void;
   onModelDraftChange: (v: string) => void;
@@ -93,17 +89,6 @@ function WardWarnings({ hits }: { hits: WardScanHit[] }) {
   );
 }
 
-function ProgressList({ labels }: { labels: string[] }) {
-  if (labels.length === 0) return null;
-  return (
-    <div className="progress-list">
-      {labels.map((label) => (
-        <span key={label}><Check size={12} aria-hidden="true" />{label}</span>
-      ))}
-    </div>
-  );
-}
-
 function ResultList({ results, onSelect }: { results: SearchChunkResult[]; onSelect: (id: string) => void }) {
   if (results.length === 0) return null;
   return (
@@ -146,24 +131,6 @@ export function CoWriterPanel(props: CoWriterPanelProps) {
       />
 
       <div className="panel-scroll tools-scroll">
-
-        {/* Feed */}
-        <ToolAccordion id="feed" icon={<Upload size={15} aria-hidden="true" />} open={props.openToolSectionSet.has("feed")} title="Feed" onToggle={props.onToggleToolSection}>
-          <form className="tool-form" onSubmit={props.onPasteImport}>
-            <input className="compact-input" value={props.importTitle} onChange={(e) => props.onImportTitleChange(e.target.value)} placeholder="Import title" aria-label="Import title" />
-            <textarea className="compact-textarea" value={props.importBody} onChange={(e) => props.onImportBodyChange(e.target.value)} placeholder="Paste text or Markdown, up to 10,000 words" aria-label="Import content" />
-            <p className="tool-hint">Import multiple .md, .markdown, or .txt files. Each file is capped at 10,000 words; add more chunks later if needed.</p>
-            <div className="inline-actions">
-              <button className="button button-primary" type="submit" disabled={props.importState === "working"} aria-busy={props.importState === "working"}>
-                {props.importState === "working" ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Clipboard size={16} aria-hidden="true" />}
-                {props.importState === "working" ? "Importing…" : "Import Paste"}
-              </button>
-              <label className="file-button"><FileText size={16} aria-hidden="true" />Files<input type="file" accept=".txt,.md,.markdown,text/plain,text/markdown" multiple aria-label="Upload files" onChange={(e) => props.onFileImport(e.currentTarget.files)} /></label>
-            </div>
-          </form>
-          <ProgressList labels={props.importProgress} />
-          <p className={`operation-status ${props.importState}`}>{props.importStatus}</p>
-        </ToolAccordion>
 
         {/* Retrieval */}
         <ToolAccordion id="retrieval" icon={<Search size={15} aria-hidden="true" />} open={props.openToolSectionSet.has("retrieval")} title="Retrieval" onToggle={props.onToggleToolSection}>
