@@ -553,6 +553,98 @@ describe("App Header and Panel Accessibility", () => {
     expect(await screen.findByLabelText("Editor")).toHaveValue("Second body");
   });
 
+  it("writes a reverted value after the write it was queued behind", async () => {
+    const user = userEvent.setup();
+    const editor = await openDemoWithTwoItems(user);
+    const writes = holdWrites();
+
+    // Item 2's write holds the chain, so item 1's write can only queue.
+    await user.click(screen.getByTitle("Chapter 2"));
+    await waitFor(() => expect(editor).toHaveValue("Second body"));
+    await user.clear(editor);
+    await user.type(editor, "Second edit");
+    await waitFor(() => expect(writes.updates).toHaveLength(1), { timeout: 3000 });
+
+    // Edit item 1 and claim its write with a click on its own row.
+    await user.click(screen.getByTitle("Chapter 1"));
+    await waitFor(() => expect(editor).toHaveValue("First body"));
+    await user.clear(editor);
+    await user.type(editor, "One more sentence");
+    await user.click(screen.getByTitle("Chapter 1"));
+
+    // The writer takes the edit back before the queued write reaches the disk.
+    await user.clear(editor);
+    await user.type(editor, "First body");
+
+    // Leave the item. The queued write still lands, so the revert must follow it.
+    await user.click(screen.getByTitle("Chapter 2"));
+    await act(async () => { writes.release(); });
+    await waitFor(() => expect(writes.updates).toHaveLength(3), { timeout: 3000 });
+    expect(writes.updates).toEqual([
+      { itemId: "item-2", content: "Second edit" },
+      { itemId: "item-1", content: "One more sentence" },
+      { itemId: "item-1", content: "First body" },
+    ]);
+
+    // The stored copy is the reverted text, not the queued one.
+    await user.click(screen.getByTitle("Chapter 1"));
+    await waitFor(() => expect(editor).toHaveValue("First body"), { timeout: 3000 });
+  });
+
+  it("keeps the editor locked until each archive ends", async () => {
+    const user = userEvent.setup();
+    const editor = await openDemoWithTwoItems(user);
+    let releaseArchives: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { releaseArchives = resolve; });
+    const archived: string[] = [];
+    holdWrites((cmd, args) => {
+      if (cmd !== "db_archive_item") return undefined;
+      archived.push((args as { request: { itemId: string } }).request.itemId);
+      return gate.then(() => ({ wings: [], itemCount: 0 }));
+    });
+
+    await user.click(screen.getByLabelText("Archive Chapter 1"));
+    await waitFor(() => expect(screen.getByLabelText("Editor")).toBeDisabled());
+
+    // A second archive must not unlock the first item's editor.
+    await user.click(screen.getByLabelText("Archive Chapter 2"));
+    expect(screen.getByLabelText("Editor")).toBeDisabled();
+
+    await act(async () => { releaseArchives(); });
+    await waitFor(() => expect(archived).toEqual(["item-1", "item-2"]));
+    await waitFor(() => expect(screen.getByLabelText("Editor")).toBeEnabled());
+  });
+
+  it("keeps the Co-Writer answer when the active item is archiving", async () => {
+    const user = userEvent.setup();
+    await openDemoWithTwoItems(user);
+
+    // An answer is ready in the Co-Writer panel.
+    await user.type(screen.getByLabelText("Co-Writer question prompt"), "What next?");
+    await user.click(screen.getByRole("button", { name: /Ask Co-Writer/i }));
+    await screen.findByText("New insight");
+
+    let releaseArchive: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { releaseArchive = resolve; });
+    holdWrites((cmd) => {
+      if (cmd !== "db_archive_item") return undefined;
+      return gate.then(() => ({ wings: [], itemCount: 0 }));
+    });
+
+    await user.click(screen.getByLabelText("Archive Chapter 1"));
+    await waitFor(() => expect(screen.getByLabelText("Editor")).toBeDisabled());
+
+    // The Canvas takes no insertion, and the answer stays for the writer.
+    const insert = () => screen.getByRole("button", { name: /insert/i });
+    expect(insert()).toBeDisabled();
+    expect(screen.getByText("New insight")).toBeInTheDocument();
+
+    await act(async () => { releaseArchive(); });
+    await waitFor(() => expect(insert()).toBeEnabled());
+    expect(insert()).toHaveAccessibleName("Insert answer into Canvas");
+    expect(screen.getByText("New insight")).toBeInTheDocument();
+  });
+
   it("writes the last edit before the window closes", async () => {
     const user = userEvent.setup();
     const editor = await openDemoWithTwoItems(user);

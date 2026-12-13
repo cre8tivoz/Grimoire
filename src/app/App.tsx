@@ -130,6 +130,8 @@ export function App() {
   const nextEditRef = useRef(0);
   /** Items whose write is running now. */
   const runningItemsRef = useRef(new Set<string>());
+  /** Writes a flush claimed, queued or running now, counted per item. */
+  const claimedSavesRef = useRef(new Map<string, number>());
   /** Writes run one at a time, in order. */
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   /** Number of writes that are not finished yet. */
@@ -138,8 +140,10 @@ export function App() {
   const writesFailedRef = useRef(false);
   /** Counts finished writes, so autosave resumes after another item's write. */
   const [saveEpoch, setSaveEpoch] = useState(0);
-  /** The item whose archive is running. Its editor takes no new edits. */
-  const [archivingItemId, setArchivingItemId] = useState<string | null>(null);
+  /** Items whose archive is running. Their editors take no new edits. */
+  const [archivingItemIds, setArchivingItemIds] = useState<Set<string>>(() => new Set());
+  /** The same ids, for checks that run outside render. */
+  const archivingIdsRef = useRef<Set<string>>(new Set());
 
   // Search
   const [searchQuery, setSearchQuery] = useState("");
@@ -212,6 +216,30 @@ export function App() {
     return true;
   };
 
+  /** Holds a claimed write for one item, so a revert still gets written. */
+  const claimSave = (key: string) => {
+    claimedSavesRef.current.set(key, (claimedSavesRef.current.get(key) ?? 0) + 1);
+  };
+
+  /** Drops one claimed write for an item once it is written or abandoned. */
+  const releaseSaveClaim = (key: string) => {
+    const left = (claimedSavesRef.current.get(key) ?? 1) - 1;
+    if (left > 0) claimedSavesRef.current.set(key, left);
+    else claimedSavesRef.current.delete(key);
+  };
+
+  /** True while a claimed write for this item can still reach the disk. */
+  const isSaveClaimed = (key: string) => (claimedSavesRef.current.get(key) ?? 0) > 0;
+
+  /** Adds or removes one item from the running-archive set. */
+  const markArchiving = (itemId: string, archiving: boolean) => {
+    const next = new Set(archivingIdsRef.current);
+    if (archiving) next.add(itemId);
+    else next.delete(itemId);
+    archivingIdsRef.current = next;
+    setArchivingItemIds(next);
+  };
+
   const writePendingSave = useCallback(async (pending: PendingSave) => {
     const key = pendingSaveKey(pending.itemId, pending.projectPath);
     // The editor can move to another item or project while the write runs. The
@@ -251,6 +279,7 @@ export function App() {
       throw error;
     } finally {
       runningItemsRef.current.delete(key);
+      releaseSaveClaim(key);
       writesInFlightRef.current -= 1;
       setSaveEpoch((value) => value + 1);
     }
@@ -272,6 +301,9 @@ export function App() {
   const flushAutosave = useCallback(() => {
     const entries = Array.from(pendingSavesRef.current.values());
     pendingSavesRef.current.clear();
+    // A claimed write can still land after a newer edit, so the edit effect must
+    // know it exists (#122).
+    for (const entry of entries) claimSave(pendingSaveKey(entry.itemId, entry.projectPath));
     // A write that is already running must finish first, even with nothing new
     // to write: the window can close only after it.
     const run = () => (entries.length ? writeAllPending(entries) : Promise.resolve());
@@ -390,7 +422,21 @@ export function App() {
     // A write for this item is running. It re-runs this effect when it lands,
     // and it must not be given the same edit twice.
     if (runningItemsRef.current.has(key)) return;
-    if (dirty) {
+    // An archive owns this item's text, so text equal to the stored copy is the
+    // text the archive flush already wrote. A second copy would be rejected by
+    // the archived row and hold the window open, so drop it instead (#118). An
+    // edit that differs is still recorded: it must not be lost.
+    if (!dirty && archivingIdsRef.current.has(activeItem.id)) {
+      // The copy needs no write. Keep the dirty mark while a claimed write can
+      // still land, so a stored-copy load does not run behind it.
+      pendingSavesRef.current.delete(key);
+      if (!isSaveClaimed(key)) dirtyItemsRef.current.delete(key);
+      return;
+    }
+    // A write for this item is queued behind another item. Text that matches the
+    // last saved value is still a correction while that write waits: it must
+    // reach the disk after the queued write, or the revert is lost (#122).
+    if (dirty || isSaveClaimed(key)) {
       recordEdit({
         itemId: activeItem.id, projectPath: project.projectPath, title: editorTitle, content: editorContent,
       });
@@ -554,13 +600,28 @@ export function App() {
   // Archive item (for VaultTree)
   const handleArchiveItem = useCallback(async (itemId: string) => {
     if (!project || tauriState !== "awake") return;
+    const key = pendingSaveKey(itemId, project.projectPath);
+    // The text the archive snapshot holds: the edit this flush writes, or the
+    // copy the writer last saved for this item.
+    const snapshot = pendingSavesRef.current.get(key)
+      ?? (lastSavedRef.current.itemId === itemId
+        ? { title: lastSavedRef.current.title, content: lastSavedRef.current.content }
+        : null);
     // The editor takes no new edits while the archive runs, so the flush below
-    // is the last word on this item.
-    setArchivingItemId(itemId);
+    // is the last word on this item. Keep one id per running archive: a second
+    // archive must not clear the first item's lock (#118).
+    markArchiving(itemId, true);
     try {
       // Write the item before it is archived away.
       await flushAutosave();
       const tree = await archiveVaultItem(project.projectPath, itemId);
+      // The row is archived, so the snapshot text is final. A pending copy of it
+      // needs no write. Text the snapshot did not hold stays pending.
+      const leftover = pendingSavesRef.current.get(key);
+      if (snapshot && leftover && leftover.title === snapshot.title && leftover.content === snapshot.content) {
+        pendingSavesRef.current.delete(key);
+        dirtyItemsRef.current.delete(key);
+      }
       setVaultTree(tree);
       if (activeItem?.id === itemId) {
         const items = flattenVaultItems(tree);
@@ -568,7 +629,7 @@ export function App() {
       }
       showToast("Item archived");
     } catch (err) { showToast(describeError(err)); }
-    finally { setArchivingItemId(null); }
+    finally { markArchiving(itemId, false); }
   }, [project, tauriState, activeItem, showToast, selectItem, flushAutosave]);
 
   // Create node (for VaultTree — accepts parentId)
@@ -671,6 +732,8 @@ export function App() {
     // a close that follows still writes it, even during a running save.
     (text) => handleContentChange(editorValuesRef.current.content + "\n\n" + text),
     showToast,
+    // An archived item takes no insertion (#118).
+    archivingItemIds.has(loadedItemId),
   );
 
   // ── Shell class ──
@@ -993,7 +1056,7 @@ export function App() {
               id="canvas-title" className="title-input" value={editorTitle}
               onChange={e => handleTitleChange(e.target.value)}
               placeholder="Untitled"
-              disabled={archivingItemId !== null && archivingItemId === loadedItemId}
+              disabled={archivingItemIds.has(loadedItemId)}
             />
 
             <label className="sr-only" htmlFor="canvas-editor">Editor</label>
@@ -1003,7 +1066,7 @@ export function App() {
               onChange={e => handleContentChange(e.target.value)}
               placeholder={canUseNative ? "Start writing your story…" : "Create or open a project to start writing."}
               style={{ flex: 1, minHeight: 300 }}
-              disabled={archivingItemId !== null && archivingItemId === loadedItemId}
+              disabled={archivingItemIds.has(loadedItemId)}
             />
 
             {saveError && (
@@ -1105,6 +1168,7 @@ export function App() {
               onCowriterPromptChange={(v) => coWriter.setCowriterPrompt(v)}
               onRunCowriter={coWriter.onRunCowriter}
               onInsertAnswer={coWriter.onInsertAnswer}
+              insertDisabled={archivingItemIds.has(loadedItemId)}
               onCopyAnswer={coWriter.onCopyAnswer}
               onDiscardAnswer={coWriter.onDiscardAnswer}
               onRewriteClean={coWriter.onRewriteClean}

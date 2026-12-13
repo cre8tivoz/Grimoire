@@ -46,6 +46,8 @@ interface CoWriterPanelProps {
   onApiKeySave: (e: React.FormEvent) => void; onApiKeyDelete: () => void;
   onEngineSettingsSave: (e: React.FormEvent) => void;
   onCowriterPromptChange: (v: string) => void; onRunCowriter: () => void;
+  // True while the active item is archiving: the Canvas takes no insertion.
+  insertDisabled?: boolean;
   onInsertAnswer: () => void; onCopyAnswer: () => void;
   onDiscardAnswer: () => void; onRewriteClean: () => void;
   onWardInputChange: (v: string) => void; onWardSeverityChange: (v: WardSeverity) => void;
@@ -208,8 +210,13 @@ export function CoWriterPanel(props: CoWriterPanelProps) {
                   className="button button-secondary"
                   type="button"
                   onClick={props.onInsertAnswer}
-                  aria-label={props.answerWardHits.length ? "Insert answer with ward warnings into Canvas" : "Insert answer into Canvas"}
-                  title={props.answerWardHits.length ? "Insert answer with ward warnings into Canvas" : "Insert answer into Canvas"}
+                  disabled={props.insertDisabled}
+                  aria-label={props.insertDisabled
+                    ? "Wait for the archive to finish before inserting into the Canvas"
+                    : props.answerWardHits.length ? "Insert answer with ward warnings into Canvas" : "Insert answer into Canvas"}
+                  title={props.insertDisabled
+                    ? "Wait for the archive to finish before inserting into the Canvas"
+                    : props.answerWardHits.length ? "Insert answer with ward warnings into Canvas" : "Insert answer into Canvas"}
                 >
                   <Check size={16} aria-hidden="true" />{props.answerWardHits.length ? "Insert Anyway" : "Insert"}
                 </button>
