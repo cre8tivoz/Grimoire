@@ -424,9 +424,13 @@ export function App() {
     if (runningItemsRef.current.has(key)) return;
     // An archive owns this item's text, so text equal to the stored copy is the
     // text the archive flush already wrote. A second copy would be rejected by
-    // the archived row and hold the window open (#118). An edit that differs is
-    // still recorded: it must not be lost if the archive has not finished.
-    if (!dirty && archivingIdsRef.current.has(activeItem.id)) return;
+    // the archived row and hold the window open, so drop it instead (#118). An
+    // edit that differs is still recorded: it must not be lost.
+    if (!dirty && archivingIdsRef.current.has(activeItem.id)) {
+      pendingSavesRef.current.delete(key);
+      dirtyItemsRef.current.delete(key);
+      return;
+    }
     // A write for this item is queued behind another item. Text that matches the
     // last saved value is still a correction while that write waits: it must
     // reach the disk after the queued write, or the revert is lost (#122).
@@ -594,6 +598,13 @@ export function App() {
   // Archive item (for VaultTree)
   const handleArchiveItem = useCallback(async (itemId: string) => {
     if (!project || tauriState !== "awake") return;
+    const key = pendingSaveKey(itemId, project.projectPath);
+    // The text the archive snapshot holds: the edit this flush writes, or the
+    // copy the writer last saved for this item.
+    const snapshot = pendingSavesRef.current.get(key)
+      ?? (lastSavedRef.current.itemId === itemId
+        ? { title: lastSavedRef.current.title, content: lastSavedRef.current.content }
+        : null);
     // The editor takes no new edits while the archive runs, so the flush below
     // is the last word on this item. Keep one id per running archive: a second
     // archive must not clear the first item's lock (#118).
@@ -602,6 +613,13 @@ export function App() {
       // Write the item before it is archived away.
       await flushAutosave();
       const tree = await archiveVaultItem(project.projectPath, itemId);
+      // The row is archived, so the snapshot text is final. A pending copy of it
+      // needs no write. Text the snapshot did not hold stays pending.
+      const leftover = pendingSavesRef.current.get(key);
+      if (snapshot && leftover && leftover.title === snapshot.title && leftover.content === snapshot.content) {
+        pendingSavesRef.current.delete(key);
+        dirtyItemsRef.current.delete(key);
+      }
       setVaultTree(tree);
       if (activeItem?.id === itemId) {
         const items = flattenVaultItems(tree);
