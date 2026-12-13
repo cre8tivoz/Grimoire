@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { UpdateCheck } from "../features/settings/UpdateCheck";
 import {
@@ -68,6 +68,31 @@ describe("UpdateCheck", () => {
     expect(await screen.findByText("Version 1.2.0 is available.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Open release page/ }));
     expect(openReleasePage).toHaveBeenCalledWith(releaseUrl);
+  });
+
+  it("clears an old open error when a retry succeeds", async () => {
+    const user = userEvent.setup();
+    vi.mocked(checkForUpdates).mockResolvedValue({
+      currentVersion: "1.0.0",
+      latestVersion: "1.2.0",
+      releaseUrl,
+      updateAvailable: true,
+    });
+    vi.mocked(openReleasePage)
+      .mockRejectedValueOnce(new Error("Could not open the release page."))
+      .mockResolvedValueOnce(undefined);
+    render(<UpdateCheck />);
+
+    await user.click(screen.getByRole("button", { name: "Check for Updates" }));
+    await screen.findByText("Version 1.2.0 is available.");
+
+    await user.click(screen.getByRole("button", { name: /Open release page/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not open the release page.",
+    );
+
+    await user.click(screen.getByRole("button", { name: /Open release page/ }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   });
 
   it("shows an offline error", async () => {

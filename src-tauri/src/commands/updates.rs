@@ -134,6 +134,18 @@ fn is_release_page(url: &str) -> bool {
     {
         return false;
     }
+    // A browser would decode these before it resolves the path. Reject them so
+    // a caller cannot move the destination outside the release tag route.
+    let lowered = tag.to_ascii_lowercase();
+    if lowered.contains("%2e") || lowered.contains("%2f") || lowered.contains("%5c") {
+        return false;
+    }
+    if tag
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        return false;
+    }
     let bytes = tag.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
@@ -177,6 +189,20 @@ fn is_release_page(url: &str) -> bool {
     true
 }
 
+fn rate_limit_message(status: StatusCode, remaining: Option<&str>) -> Option<&'static str> {
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Some("GitHub is limiting update checks right now. Try again later.");
+    }
+    if status == StatusCode::FORBIDDEN {
+        return Some(if remaining == Some("0") {
+            "GitHub is limiting update checks right now. Try again later."
+        } else {
+            "GitHub refused the update check. Try again later."
+        });
+    }
+    None
+}
+
 fn update_from_release(current: &str, release: GitHubRelease) -> CommandResult<UpdateCheckResult> {
     if !is_release_page(&release.html_url) {
         return Err("GitHub returned a release link Grimoire cannot open.".to_string());
@@ -216,17 +242,12 @@ pub async fn check_for_updates() -> CommandResult<UpdateCheckResult> {
         })?;
 
     let status = response.status();
-    if status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS {
-        let limited = response
-            .headers()
-            .get("x-ratelimit-remaining")
-            .and_then(|value| value.to_str().ok())
-            == Some("0");
-        return Err(if limited {
-            "GitHub is limiting update checks right now. Try again later.".to_string()
-        } else {
-            "GitHub refused the update check. Try again later.".to_string()
-        });
+    let remaining = response
+        .headers()
+        .get("x-ratelimit-remaining")
+        .and_then(|value| value.to_str().ok());
+    if let Some(message) = rate_limit_message(status, remaining) {
+        return Err(message.to_string());
     }
     if status == StatusCode::NOT_FOUND {
         return Err("No published release was found.".to_string());
@@ -366,6 +387,32 @@ mod tests {
         assert!(!is_release_page(
             "https://github.com/cre8tivoz/Grimoire/releases/tag/v1.0.0%ZZ"
         ));
+        assert!(!is_release_page(
+            "https://github.com/cre8tivoz/Grimoire/releases/tag/v1.0.0%2E%2E/other"
+        ));
+        assert!(!is_release_page(
+            "https://github.com/cre8tivoz/Grimoire/releases/tag/v1.0.0%2f..%2fother"
+        ));
+        assert!(!is_release_page(
+            "https://github.com/cre8tivoz/Grimoire/releases/tag/v1.0.0/../other"
+        ));
+    }
+
+    #[test]
+    fn classifies_rate_limit_responses() {
+        assert_eq!(
+            rate_limit_message(StatusCode::TOO_MANY_REQUESTS, None),
+            Some("GitHub is limiting update checks right now. Try again later.")
+        );
+        assert_eq!(
+            rate_limit_message(StatusCode::FORBIDDEN, Some("0")),
+            Some("GitHub is limiting update checks right now. Try again later.")
+        );
+        assert_eq!(
+            rate_limit_message(StatusCode::FORBIDDEN, Some("42")),
+            Some("GitHub refused the update check. Try again later.")
+        );
+        assert_eq!(rate_limit_message(StatusCode::NOT_FOUND, None), None);
     }
 
     #[test]

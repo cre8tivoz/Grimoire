@@ -44,6 +44,7 @@ export function UpdateCheck() {
 
   const handleOpenRelease = async () => {
     if (!result) return;
+    setError(null);
     try {
       await openReleasePage(result.releaseUrl);
     } catch (err) {
