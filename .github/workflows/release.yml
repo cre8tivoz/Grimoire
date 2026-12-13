@@ -33,18 +33,46 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          # A universal build needs both slices installed first.
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build Tauri app (ad-hoc signed)
-        run: npm run tauri -- build --bundles app --ci
+      # The README promises macOS on Apple Silicon and Intel, so both arches are
+      # compiled and joined into one universal app. A tag run is the only place
+      # this happens, so pull requests never pay for it.
+      - name: Build Tauri app (universal, ad-hoc signed)
+        run: npm run tauri -- build --target universal-apple-darwin --bundles app --ci
+
+      # Name the arches out loud. A missing slice is the bug in issue #97, and
+      # this step stops the release instead of shipping a broken DMG.
+      - name: Check the app is universal
+        run: |
+          set -e
+          APP_PATH=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -name "*.app" -maxdepth 1 | head -1)
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: No universal .app found"
+            exit 1
+          fi
+          BINARY="$APP_PATH/Contents/MacOS/$(basename "$APP_PATH" .app)"
+          ARCHS=$(lipo -archs "$BINARY")
+          echo "Architectures: $ARCHS"
+          case " $ARCHS " in
+            *" arm64 "*) ;;
+            *) echo "ERROR: arm64 slice missing"; exit 1 ;;
+          esac
+          case " $ARCHS " in
+            *" x86_64 "*) ;;
+            *) echo "ERROR: x86_64 slice missing, so Intel Macs cannot run this build"; exit 1 ;;
+          esac
 
       - name: Create DMG with unlock helper
         run: |
           set -e
-          # Find the built app
-          APP_PATH=$(find src-tauri/target/release/bundle/macos -name "*.app" -maxdepth 1 | head -1)
+          # Find the built universal app
+          APP_PATH=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -name "*.app" -maxdepth 1 | head -1)
           if [ -z "$APP_PATH" ]; then
             echo "ERROR: No .app found in bundle/macos"
             find src-tauri/target/release/bundle -name "*.app" 2>/dev/null
@@ -70,7 +98,7 @@ jobs:
           
           # Create DMG
           mkdir -p src-tauri/target/release/bundle/dmg
-          DMG_NAME="${APP_NAME}_aarch64.dmg"
+          DMG_NAME="${APP_NAME}_universal.dmg"
           hdiutil create -srcfolder "$STAGING" -volname "$APP_NAME" -fs HFS+ -format UDZO -size 50m "src-tauri/target/release/bundle/dmg/${DMG_NAME}"
           rm -rf "$STAGING"
           echo "Created: src-tauri/target/release/bundle/dmg/${DMG_NAME}"
@@ -99,6 +127,8 @@ jobs:
             ## Installation
 
             ### macOS
+
+            `Grimoire_universal.dmg` runs on Apple Silicon and Intel Macs.
 
             1. Open the DMG
             2. Drag the app to **Applications**
