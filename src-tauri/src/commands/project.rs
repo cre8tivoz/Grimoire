@@ -409,8 +409,12 @@ fn publish_demo_dir(
     match rename_no_replace(staging_dir, project_dir) {
         Ok(Some(())) => Ok(DemoPublish::Published),
         Ok(None) => {
-            // This platform cannot do the move in one step. Keep the sequence
-            // used before #109: check, then rename.
+            // Only a kernel or filesystem without a no-replace move gets here.
+            // Keep the sequence used before #109: check, then rename. A folder
+            // created in the instant after this read could still be replaced.
+            // That folder is empty, holds no project data, and every non-empty
+            // collision is refused; this is the window named in #109. Linux
+            // 3.15 and later, current macOS and Windows never take this path.
             if fs::symlink_metadata(project_dir).is_ok() {
                 return Ok(DemoPublish::Occupied);
             }
@@ -509,10 +513,21 @@ fn rename_no_replace(
     from: &std::path::Path,
     to: &std::path::Path,
 ) -> std::io::Result<Option<()>> {
-    // MoveFileEx cannot replace a directory, so this already refuses an
-    // existing destination folder.
-    fs::rename(from, to)?;
-    Ok(Some(()))
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let from_wide: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to_wide: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+    // No MOVEFILE_REPLACE_EXISTING. A destination that exists, even as an
+    // empty folder, makes the call fail. std::fs::rename cannot be used here:
+    // on Windows 10 1607 and later it replaces an empty folder (review of
+    // #132).
+    // SAFETY: both buffers are NUL-terminated and outlive the call.
+    let result = unsafe { MoveFileExW(from_wide.as_ptr(), to_wide.as_ptr(), 0) };
+    if result != 0 {
+        Ok(Some(()))
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 /// Rename a folder so that an existing entry at the destination is refused.
