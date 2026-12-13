@@ -82,4 +82,105 @@ describe("useCoWriter cloud consent", () => {
       answerB({ activeProvider: "ollama", providers: [settings("ollama", null)], cloudDisclosureCopy: "Copy." });
     });
   });
+
+  it("drops a late settings answer from the previous project", async () => {
+    let answerA: (value: unknown) => void = () => {};
+    api.getProviderSettings.mockImplementation((path: string) =>
+      path === "/book-a.grimoire"
+        ? new Promise((resolve) => { answerA = resolve; })
+        : Promise.resolve({
+          activeProvider: "ollama",
+          providers: [settings("ollama", null)],
+          cloudDisclosureCopy: "Copy B.",
+        }),
+    );
+
+    const view = renderCoWriter("/book-a.grimoire");
+    view.rerender({ path: "/book-b.grimoire" });
+    await waitFor(() => expect(view.result.current.activeProvider).toBe("ollama"));
+
+    // Book A answers very late. Its consent and provider must not land in book B.
+    await act(async () => {
+      answerA({
+        activeProvider: "openAi",
+        providers: [settings("openAi", "2026-12-01T00:00:00Z")],
+        cloudDisclosureCopy: "Copy A.",
+      });
+    });
+
+    expect(view.result.current.activeProvider).toBe("ollama");
+
+    // No consent is known for book B, so it must ask before it selects.
+    act(() => view.result.current.onProviderSelection("openAi"));
+    expect(view.result.current.pendingCloudProvider).toBe("openAi");
+    expect(api.selectProvider).not.toHaveBeenCalled();
+  });
+
+  it("resets the Co-Writer request when the project changes", async () => {
+    api.getProviderSettings.mockResolvedValue({
+      activeProvider: "openAi",
+      providers: [settings("openAi", "2026-12-01T00:00:00Z")],
+      cloudDisclosureCopy: "Copy.",
+    });
+    let answer: (value: unknown) => void = () => {};
+    api.chatWithVault.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+
+    const view = renderCoWriter("/book-a.grimoire");
+    await waitFor(() => expect(view.result.current.selectedModel).toBe("gpt-5-mini"));
+
+    act(() => view.result.current.setCowriterPrompt("What next?"));
+    act(() => view.result.current.onRunCowriter());
+    expect(view.result.current.cowriterState).toBe("working");
+
+    // The switch drops book A's request, so Ask works again in book B.
+    view.rerender({ path: "/book-b.grimoire" });
+    expect(view.result.current.cowriterState).toBe("idle");
+
+    await act(async () => {
+      answer({ text: "A's answer", citations: [], wardHits: [] });
+    });
+    expect(view.result.current.cowriterState).toBe("idle");
+    expect(view.result.current.cowriterAnswer).toBe("");
+  });
+
+  it("frees the consent dialog while the accepted answer runs", async () => {
+    api.getProviderSettings.mockResolvedValue({
+      activeProvider: "openAi",
+      providers: [settings("openAi", null)],
+      cloudDisclosureCopy: "Copy.",
+    });
+    api.acceptCloudDisclosure.mockResolvedValue({
+      activeProvider: "openAi",
+      providers: [settings("openAi", "2026-12-13T00:00:00Z")],
+      cloudDisclosureCopy: "Copy.",
+    });
+    api.selectProvider.mockResolvedValue({
+      activeProvider: "openAi",
+      providers: [settings("openAi", "2026-12-13T00:00:00Z")],
+      cloudDisclosureCopy: "Copy.",
+    });
+    let answer: (value: unknown) => void = () => {};
+    api.chatWithVault.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+
+    const view = renderCoWriter("/book-a.grimoire");
+    await waitFor(() => expect(view.result.current.activeProvider).toBe("openAi"));
+
+    act(() => view.result.current.setCowriterPrompt("What next?"));
+    act(() => view.result.current.onRunCowriter());
+    expect(view.result.current.pendingCloudProvider).toBe("openAi");
+
+    act(() => { void view.result.current.onAcceptCloudDisclosure(); });
+    expect(view.result.current.cloudConsentBusy).toBe(true);
+
+    // The answer keeps running, but the consent question is free again.
+    await waitFor(() => expect(view.result.current.cloudConsentBusy).toBe(false));
+    expect(view.result.current.pendingCloudProvider).toBeNull();
+    expect(view.result.current.cowriterState).toBe("working");
+    expect(api.chatWithVault).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      answer({ text: "ok", citations: [], wardHits: [] });
+    });
+    expect(view.result.current.cowriterState).toBe("success");
+  });
 });

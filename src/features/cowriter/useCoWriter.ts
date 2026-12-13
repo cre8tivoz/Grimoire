@@ -68,30 +68,11 @@ export function useCoWriter(
   const activeProviderIsCloud = activeProvider !== "ollama";
   const selectedModel = activeProviderSettings?.selectedModel ?? "";
 
-  // Load provider settings when project changes
-  const refreshProviderSettings = useCallback(async () => {
-    if (!canUseNative || !projectPath) return;
-    try {
-      const response = await getProviderSettings(projectPath);
-      setProviderSettingsList(response.providers);
-      setCloudDisclosureCopy(response.cloudDisclosureCopy);
-      setActiveProvider(response.activeProvider);
-      const active = response.providers.find(p => p.provider === response.activeProvider);
-      setActiveProviderSettings(active ?? null);
-      setEngineStatus(`Active provider: ${providerLabels[response.activeProvider]}`);
-    } catch {
-      setEngineStatus("Could not load provider settings.");
-    }
-  }, [canUseNative, projectPath]);
-
-  useEffect(() => {
-    refreshProviderSettings();
-  }, [refreshProviderSettings]);
-
-  // A project switch drops the consent question and the consent facts that
-  // belong to the old project. The old list must never make a new project look
-  // accepted while its settings are still loading. The generation number lets
-  // running calls drop their answers when the project changes under them.
+  // A project switch drops every fact that belongs to the old project: the
+  // consent question, the consent facts, the provider view and any Co-Writer
+  // request. A dropped answer must not leave Ask disabled in the new project
+  // (issue #125), and an old provider list must never make a new project look
+  // accepted while its settings are still loading (#127).
   const projectGenerationRef = useRef(0);
   useEffect(() => {
     projectGenerationRef.current += 1;
@@ -99,7 +80,40 @@ export function useCoWriter(
     setDisclosureError(null);
     setProviderSettingsList([]);
     setCloudDisclosureCopy("");
+    setActiveProvider("ollama");
+    setActiveProviderSettings(null);
+    setCowriterState("idle");
+    setCowriterStatus("Ask a grounded question across the Vault.");
+    setCowriterAnswer("");
+    setCowriterError(null);
+    setRetrievalResults([]);
+    setAnswerWardHits([]);
   }, [projectPath]);
+
+  // Load provider settings when project changes. The project generation is
+  // read before the call, and a late answer is dropped: it must not restore the
+  // old project's consent, selected provider or engine status (issue #127).
+  const refreshProviderSettings = useCallback(async () => {
+    if (!canUseNative || !projectPath) return;
+    const generation = projectGenerationRef.current;
+    try {
+      const response = await getProviderSettings(projectPath);
+      if (projectGenerationRef.current !== generation) return;
+      setProviderSettingsList(response.providers);
+      setCloudDisclosureCopy(response.cloudDisclosureCopy);
+      setActiveProvider(response.activeProvider);
+      const active = response.providers.find(p => p.provider === response.activeProvider);
+      setActiveProviderSettings(active ?? null);
+      setEngineStatus(`Active provider: ${providerLabels[response.activeProvider]}`);
+    } catch {
+      if (projectGenerationRef.current !== generation) return;
+      setEngineStatus("Could not load provider settings.");
+    }
+  }, [canUseNative, projectPath]);
+
+  useEffect(() => {
+    refreshProviderSettings();
+  }, [refreshProviderSettings]);
 
   // Load wards
   const refreshWards = useCallback(async () => {
@@ -269,6 +283,8 @@ export function useCoWriter(
       })));
       setAnswerWardHits(response.wardHits);
     } catch (err) {
+      // A failure from project A must not mark project B as failed either.
+      if (projectGenerationRef.current !== generation) return;
       setCowriterState("failed");
       setCowriterStatus("Co-Writer request failed.");
       setCowriterError(String(err));
@@ -301,34 +317,42 @@ export function useCoWriter(
     const generation = projectGenerationRef.current;
     setDisclosureBusy(true);
     setDisclosureError(null);
+    // Keep Ask off while consent and the provider choice are recorded.
+    if (runAfter) setCowriterState("working");
+    let model = "";
     try {
       const response = await acceptCloudDisclosure(projectPath, provider);
       if (projectGenerationRef.current !== generation) return;
       setProviderSettingsList(response.providers);
       setCloudDisclosureCopy(response.cloudDisclosureCopy);
       const selected = response.providers.find(p => p.provider === provider) ?? null;
+      model = selected?.selectedModel ?? "";
       setPendingDisclosure(null);
-      // Keep Ask off while the provider choice is still being recorded.
-      if (runAfter) setCowriterState("working");
       const selectedOk = await applyProviderSelection(provider);
       if (projectGenerationRef.current !== generation) return;
-      if (!runAfter) return;
       if (!selectedOk) {
         setCowriterState("failed");
         setCowriterStatus("Could not select provider.");
         return;
       }
-      if (selected?.selectedModel) await requestCowriterAnswer(provider, selected.selectedModel);
-      else {
-        setCowriterState("failed");
-        setCowriterStatus("Select a model first.");
-      }
     } catch (err) {
+      if (projectGenerationRef.current !== generation) return;
       // Keep the dialog open: consent is not recorded, so nothing can be sent.
       setDisclosureError(`Could not record your consent. ${err}`);
+      return;
     } finally {
+      // Consent and the provider choice are done. The answer runs on its own, so
+      // it must not keep a later consent question busy (issue #126).
       setDisclosureBusy(false);
     }
+    if (!runAfter) return;
+    if (projectGenerationRef.current !== generation) return;
+    if (!model) {
+      setCowriterState("failed");
+      setCowriterStatus("Select a model first.");
+      return;
+    }
+    await requestCowriterAnswer(provider, model);
   }, [pendingDisclosure, canUseNative, projectPath, disclosureBusy, applyProviderSelection, requestCowriterAnswer]);
 
   const handleCancelCloudDisclosure = useCallback(() => {
