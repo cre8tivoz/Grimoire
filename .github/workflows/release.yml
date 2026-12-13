@@ -150,6 +150,10 @@ jobs:
 
   build-windows:
     name: Build Windows installer
+    # The two jobs publish into one release, so the Windows job waits for the
+    # macOS one. A failed universal build now stops the release instead of
+    # leaving a visible release with no Mac download (CodeRabbit on PR #112).
+    needs: build-macos-dmg
     runs-on: windows-latest
     timeout-minutes: 45
 
