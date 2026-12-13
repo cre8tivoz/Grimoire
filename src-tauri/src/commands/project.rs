@@ -246,10 +246,13 @@ fn acquire_create_lock(project_dir: &std::path::Path) -> CommandResult<String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(start_error(error)),
     }
+    // truncate(false): the file is cleared only after the lock is held, never
+    // on open, so a failed claim cannot wipe a file first.
     let mut file = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(&lock_path)
         .map_err(start_error)?;
     match file.try_lock_exclusive() {
@@ -270,20 +273,17 @@ fn acquire_create_lock(project_dir: &std::path::Path) -> CommandResult<String> {
     Ok(token)
 }
 
-fn release_create_lock(project_dir: &std::path::Path, token: &str) {
-    // Dropping the handle releases the OS lock.
+fn release_create_lock(project_dir: &std::path::Path, _token: &str) {
+    // Clear our own token through the handle we still own, then drop the handle
+    // to release the OS lock. Nothing here writes through the path, so a file
+    // swapped in at that path cannot be truncated by this call.
+    //
+    // The file itself stays. A removed file can be replaced while an acquirer
+    // still holds the old one open, and then two creators lock two different
+    // files at the same path; a stable file cannot do that (PR #113 reviews).
     let held = with_held_locks(|locks| locks.remove(project_dir));
-    drop(held);
-    // The file stays. A removed file can be replaced by a new one while an
-    // acquirer still holds the old one open, and then two creators lock two
-    // different files at the same path. A stable file cannot do that (Codex on
-    // PR #113). Only our own token is cleared, so a newer claim is left alone.
-    let lock_path = project_dir.join(CREATE_LOCK_FILE);
-    if fs::read_to_string(&lock_path)
-        .map(|value| value == token)
-        .unwrap_or(false)
-    {
-        let _ = fs::write(&lock_path, b"");
+    if let Some(file) = held {
+        let _ = file.set_len(0);
     }
 }
 
