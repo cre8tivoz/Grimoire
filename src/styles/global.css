@@ -1244,7 +1244,7 @@ select:focus-visible,
   border: 1px solid var(--border-subtle);
   border-radius: 14px;
   padding: 20px;
-  background: var(--panel-surface, #171310);
+  background: var(--obsidian-panel);
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
 }
 

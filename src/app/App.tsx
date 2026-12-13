@@ -343,6 +343,9 @@ export function App() {
     metadata: ProjectMetadata,
     options?: { strict?: boolean },
   ) => {
+    // The editor must read the database behind this open, even when the path
+    // and selected item did not change (recovery, restore).
+    loadedKeyRef.current = "";
     void flushAutosave();
     setProject(metadata);
     setView("workspace");
@@ -414,8 +417,8 @@ export function App() {
     } catch (error) {
       console.error("[Grimoire] restored project reload failed:", error);
       // The database on disk is restored, but the old tree is not evidence of
-      // what it now holds. Clear it rather than show stale project data.
-      setVaultTree(fallbackVaultTree);
+      // what it now holds. Clear it rather than show stale or demo data.
+      setVaultTree({ itemCount: 0, wings: [] });
       setActiveItemId("");
       setLoadedItemId("");
       loadedKeyRef.current = "";
@@ -1084,7 +1087,13 @@ export function App() {
             </p>
             <ProjectBackups
               projectPath={recoveryPath}
-              onBeforeRestore={async () => {}}
+              onBeforeRestore={async () => {
+                // Recovering the project that is already loaded still has
+                // edits in memory. Flush and drop them before the restore.
+                if (project && recoveryPath === project.projectPath) {
+                  await prepareForRestore();
+                }
+              }}
               onRestored={() => {
                 if (recoveryPath) return handleRecoveryRestored(recoveryPath);
               }}

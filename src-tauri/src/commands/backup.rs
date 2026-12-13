@@ -406,6 +406,54 @@ fn restore_database_into(source_path: &Path, destination: &mut Connection) -> Co
     Ok(())
 }
 
+const SQLITE_SIDECARS: [&str; 3] = ["-journal", "-wal", "-shm"];
+
+fn sidecar_path(path: &Path, suffix: &str) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    Some(path.with_file_name(format!("{name}{suffix}")))
+}
+
+/// Keep the damaged database and its journal/WAL together. A journal left at
+/// the live path would replay into the database that replaces it.
+fn move_sidecars(live_path: &Path, corrupt_path: &Path) -> CommandResult<Vec<(PathBuf, PathBuf)>> {
+    let mut moved = Vec::new();
+    for suffix in SQLITE_SIDECARS {
+        let Some(source) = sidecar_path(live_path, suffix) else {
+            continue;
+        };
+        if fs::symlink_metadata(&source).is_err() {
+            continue;
+        }
+        let Some(destination) = sidecar_path(corrupt_path, suffix) else {
+            continue;
+        };
+        if let Err(error) = fs::rename(&source, &destination) {
+            for (from, to) in moved.iter().rev() {
+                let _ = fs::rename(to, from);
+            }
+            return Err(format!(
+                "Could not move the old SQLite recovery file: {error}"
+            ));
+        }
+        moved.push((source, destination));
+    }
+    Ok(moved)
+}
+
+fn remove_sidecars(path: &Path) -> CommandResult<()> {
+    for suffix in SQLITE_SIDECARS {
+        let Some(sidecar) = sidecar_path(path, suffix) else {
+            continue;
+        };
+        if fs::symlink_metadata(&sidecar).is_err() {
+            continue;
+        }
+        fs::remove_file(&sidecar)
+            .map_err(|error| format!("Could not remove an old SQLite recovery file: {error}"))?;
+    }
+    Ok(())
+}
+
 /// Build and upgrade a restored copy beside the live database. Nothing is
 /// replaced until this step succeeds, so an old or broken schema cannot reach
 /// the live file.
@@ -422,8 +470,17 @@ fn stage_restored_database(backup_path: &Path, project_dir: &Path) -> CommandRes
         let mut staged = Connection::open(&staged_path)
             .map_err(|error| format!("Could not prepare the restored database: {error}"))?;
         super::schema::run_migrations(&mut staged)?;
+        // Provider settings live in the database, but the API key lives in the
+        // OS keychain. An old endpoint must not pair with the current key.
+        staged
+            .execute(
+                "DELETE FROM settings WHERE key = 'ai.activeProvider' OR key LIKE 'ai.provider.%'",
+                [],
+            )
+            .map_err(|error| format!("Could not reset the restored provider settings: {error}"))?;
         drop(staged);
-        verify_database_file(&staged_path)
+        verify_database_file(&staged_path)?;
+        remove_sidecars(&staged_path)
     })();
     if let Err(error) = prepare {
         let _ = fs::remove_file(&staged_path);
@@ -441,14 +498,25 @@ fn install_staged_database(
     live_path: &Path,
 ) -> CommandResult<()> {
     let had_live = live_path.exists();
+    let mut moved_sidecars = Vec::new();
     let corrupt_path = backups.join(format!("corrupt-{:020}.sqlite", timestamp_nanos()));
     if had_live {
-        fs::rename(live_path, &corrupt_path)
-            .map_err(|error| format!("Could not move the damaged project database: {error}"))?;
+        moved_sidecars = move_sidecars(live_path, &corrupt_path)?;
+        if let Err(error) = fs::rename(live_path, &corrupt_path) {
+            for (from, to) in moved_sidecars.iter().rev() {
+                let _ = fs::rename(to, from);
+            }
+            return Err(format!(
+                "Could not move the damaged project database: {error}"
+            ));
+        }
     }
     if let Err(error) = fs::rename(staged_path, live_path) {
         if had_live {
             let _ = fs::rename(&corrupt_path, live_path);
+            for (from, to) in moved_sidecars.iter().rev() {
+                let _ = fs::rename(to, from);
+            }
         }
         return Err(format!("Could not replace the project database: {error}"));
     }
@@ -483,8 +551,14 @@ pub fn finish_interrupted_restore(project_dir: &Path, live_path: &Path) {
         .collect();
     staged.sort();
     for path in staged.into_iter().rev() {
-        if verify_database_file(&path).is_ok() && fs::rename(&path, live_path).is_ok() {
-            return;
+        if verify_database_file(&path).is_ok() {
+            // No old journal may replay into the adopted database.
+            if remove_sidecars(live_path).is_err() {
+                return;
+            }
+            if fs::rename(&path, live_path).is_ok() {
+                return;
+            }
         }
     }
 }
@@ -829,6 +903,70 @@ mod tests {
 
         let err = project_backup_restore(project_path, backup.file_name).unwrap_err();
         assert!(err.contains("newer version"));
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn restore_clears_old_provider_settings() {
+        let (project_dir, metadata) = test_project();
+        let project_path = project_dir.to_string_lossy().to_string();
+        let backup = {
+            let connection = super::open_project_database(&project_path).unwrap();
+            crate::settings::set_setting(&connection, "ai.activeProvider", "openAiCompatible")
+                .unwrap();
+            crate::settings::set_setting(
+                &connection,
+                "ai.provider.openAiCompatible.baseUrl",
+                "https://old.example",
+            )
+            .unwrap();
+            crate::settings::set_setting(
+                &connection,
+                "ai.provider.openAiCompatible.apiKeyPresent",
+                "true",
+            )
+            .unwrap();
+            create_backup_from_connection(&connection, &project_dir, "manual").unwrap()
+        };
+
+        project_backup_restore(project_path, backup.file_name).unwrap();
+
+        let restored = Connection::open(&metadata.database_path).unwrap();
+        let count: i64 = restored
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key = 'ai.activeProvider' OR key LIKE 'ai.provider.%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn restore_keeps_a_hot_journal_with_the_damaged_database() {
+        let (project_dir, metadata) = test_project();
+        let project_path = project_dir.to_string_lossy().to_string();
+        let backup = {
+            let connection = super::open_project_database(&project_path).unwrap();
+            insert_wing(&connection, "wing_original", "Original");
+            create_backup_from_connection(&connection, &project_dir, "manual").unwrap()
+        };
+        fs::write(&metadata.database_path, b"this is not a SQLite database").unwrap();
+        let live_journal = format!("{}-journal", metadata.database_path);
+        fs::write(&live_journal, b"old journal").unwrap();
+
+        project_backup_restore(project_path, backup.file_name).unwrap();
+
+        assert!(!Path::new(&live_journal).exists());
+        let kept = fs::read_dir(backups_dir(&project_dir))
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                let name = entry.file_name().to_string_lossy().to_string();
+                name.starts_with("corrupt-") && name.ends_with("-journal")
+            });
+        assert!(kept, "the old journal must stay with the damaged file");
         let _ = fs::remove_dir_all(&project_dir);
     }
 
