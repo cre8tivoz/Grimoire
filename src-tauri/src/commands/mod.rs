@@ -226,12 +226,6 @@ pub fn initialise_database(
         return Err("Project database path traversal detected.".to_string());
     }
 
-    let mut connection = Connection::open(&metadata.database_path)
-        .map_err(|error| format!("Could not open SQLite database: {error}"))?;
-    connection
-        .execute_batch("PRAGMA foreign_keys = ON;")
-        .map_err(|error| format!("Could not enable SQLite foreign keys: {error}"))?;
-
     // A schema upgrade changes the writer's database. Keep the version that
     // still opens before the first migration runs (#136). A failed backup
     // stops the upgrade: opening a project without a way back is worse.
@@ -240,6 +234,18 @@ pub fn initialise_database(
     } else {
         PathBuf::from(&metadata.database_path)
     };
+    // A restore can be interrupted after the live file is moved aside. Adopt a
+    // prepared file before SQLite creates a new, empty database in its place.
+    if metadata.database_path != ":memory:" {
+        self::backup::finish_interrupted_restore(&proj_dir, &database_path);
+    }
+
+    let mut connection = Connection::open(&metadata.database_path)
+        .map_err(|error| format!("Could not open SQLite database: {error}"))?;
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(|error| format!("Could not enable SQLite foreign keys: {error}"))?;
+
     let has_database = metadata.database_path != ":memory:"
         && database_path.is_file()
         && fs::metadata(&database_path)
@@ -276,6 +282,14 @@ pub fn initialise_database(
 
 pub fn open_project_database(project_path: &str) -> CommandResult<Connection> {
     let project_dir = validate_project_dir(PathBuf::from(project_path))?;
+    // A restore replaces the database file. Another command must not open the
+    // same project for writing while that runs.
+    if self::backup::restore_in_progress() {
+        return Err(
+            "The project is being restored from a backup. Try again when it finishes."
+                .to_string(),
+        );
+    }
     let metadata = read_metadata(&project_dir)?;
     initialise_database(&metadata, false)?;
     let connection = Connection::open(&metadata.database_path)

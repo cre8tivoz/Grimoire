@@ -3,7 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   BookOpenText, ChevronLeft, ChevronRight, Feather,
   Loader2, Moon, SunMedium, Plus, Archive, FileText,
-  AlertTriangle, X, Search, Settings, Download, ScrollText, FolderOpen,
+  AlertTriangle, X, Search, Settings, Download, ScrollText, FolderOpen, History,
 } from "lucide-react";
 import {
   createProject, openDemoProject, openProject,
@@ -23,6 +23,7 @@ import { CoWriterPanel } from "../features/cowriter/CoWriterPanel";
 import { CloudDisclosureDialog } from "../features/cowriter/CloudDisclosureDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SettingsPanel } from "../features/settings/SettingsPanel";
+import { ProjectBackups } from "../features/settings/ProjectBackups";
 import { VaultTree } from "../features/vault/VaultTree";
 import { StoryPlanPanel } from "../features/storyplan/StoryPlanPanel";
 import { providerLabels } from "./ai";
@@ -155,6 +156,8 @@ export function App() {
   // Project picker state
   const [pickerName, setPickerName] = useState("");
   const [pickerParentDir, setPickerParentDir] = useState("");
+  /** A project folder chosen for repair, even when its live database cannot open. */
+  const [recoveryPath, setRecoveryPath] = useState<string | null>(null);
 
   // UI prefs
   const [leftOpen, setLeftOpen] = useState(true);
@@ -167,6 +170,16 @@ export function App() {
   /** Current project path, read after an async prompt to catch a project switch. */
   const activeProjectPathRef = useRef("");
   useEffect(() => { activeProjectPathRef.current = project?.projectPath ?? ""; }, [project]);
+
+  // The recovery dialog closes on Escape, like the other dialogs.
+  useEffect(() => {
+    if (!recoveryPath) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setRecoveryPath(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [recoveryPath]);
 
   const vaultFlatItems = useMemo(() => flattenVaultItems(vaultTree), [vaultTree]);
   const activeItem = useMemo(
@@ -326,7 +339,10 @@ export function App() {
   }, [flushAutosave]);
 
   // Load project into workspace
-  const loadProjectIntoWorkspace = useCallback(async (metadata: ProjectMetadata) => {
+  const loadProjectIntoWorkspace = useCallback(async (
+    metadata: ProjectMetadata,
+    options?: { strict?: boolean },
+  ) => {
     void flushAutosave();
     setProject(metadata);
     setView("workspace");
@@ -341,13 +357,33 @@ export function App() {
       const tree = await loadVaultTree(metadata.projectPath);
       setVaultTree(tree);
       const first = flattenVaultItems(tree)[0];
-      if (first) setActiveItemId(first.id);
-    } catch { /* empty project */ }
+      setActiveItemId(first?.id ?? "");
+      if (!first) {
+        // Keep no text from the project this one replaced.
+        editorItemIdRef.current = "";
+        loadedKeyRef.current = "";
+        editorValuesRef.current = { title: "", content: "" };
+        lastSavedRef.current = { itemId: "", title: "", content: "" };
+        setLoadedItemId("");
+        setEditorTitle("");
+        setEditorContent("");
+        setSaveState("idle");
+        setSaveError(null);
+      }
+    } catch (error) {
+      if (options?.strict) throw error;
+      /* A project with no tree is valid. */
+    }
   }, [flushAutosave]);
 
   /** Flush the last edits, then drop their queued state: a restore replaces them. */
   const prepareForRestore = useCallback(async () => {
     await flushAutosave();
+    // A failed write can put its edit back, and a new edit can arrive while the
+    // flush runs. Retry once; a second failure stops the restore.
+    if (pendingSavesRef.current.size > 0) {
+      await flushAutosave();
+    }
     pendingSavesRef.current.clear();
     dirtyItemsRef.current.clear();
     latestEditRef.current.clear();
@@ -357,12 +393,41 @@ export function App() {
 
   /** Reload the project from the restored database. */
   const handleProjectRestored = useCallback(async () => {
-    if (!project) return;
+    const restoredProject = project;
+    if (!restoredProject) return;
+    // A restore can outlive Settings. A late completion must not displace a
+    // different project the writer opened in the meantime.
+    if (activeProjectPathRef.current !== restoredProject.projectPath) {
+      showToast("Backup restored. Open the project to see it.");
+      return;
+    }
     loadedKeyRef.current = "";
     setDataReloadToken((token) => token + 1);
     setSettingsOpen(false);
-    await loadProjectIntoWorkspace(project);
-    showToast("Project restored from backup.");
+    try {
+      await loadProjectIntoWorkspace(restoredProject, { strict: true });
+      if (activeProjectPathRef.current !== restoredProject.projectPath) {
+        showToast("Backup restored. Open the project to see it.");
+        return;
+      }
+      showToast("Project restored from backup.");
+    } catch (error) {
+      console.error("[Grimoire] restored project reload failed:", error);
+      // The database on disk is restored, but the old tree is not evidence of
+      // what it now holds. Clear it rather than show stale project data.
+      setVaultTree(fallbackVaultTree);
+      setActiveItemId("");
+      setLoadedItemId("");
+      loadedKeyRef.current = "";
+      editorItemIdRef.current = "";
+      editorValuesRef.current = { title: "", content: "" };
+      lastSavedRef.current = { itemId: "", title: "", content: "" };
+      setEditorTitle("");
+      setEditorContent("");
+      setSaveState("idle");
+      setSaveError(null);
+      showToast(`Backup restored, but the workspace did not reload: ${describeError(error)}`);
+    }
   }, [loadProjectIntoWorkspace, project, showToast]);
 
   // Boot
@@ -563,6 +628,33 @@ export function App() {
     } catch (error) {
       console.error("[Grimoire] project_open failed:", error);
       showToast(describeError(error));
+    }
+  }, [loadProjectIntoWorkspace, showToast]);
+
+  /** Pick a project folder for repair without opening its database. */
+  const handleChooseRecoveryProject = useCallback(async () => {
+    try {
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        title: "Choose a project folder to repair",
+      });
+      if (selected && typeof selected === "string") setRecoveryPath(selected);
+    } catch (error) {
+      console.error("[Grimoire] recovery folder picker failed:", error);
+      showToast(describeError(error));
+    }
+  }, [showToast]);
+
+  const handleRecoveryRestored = useCallback(async (projectPath: string) => {
+    try {
+      const metadata = await openProject(projectPath);
+      setRecoveryPath(null);
+      await loadProjectIntoWorkspace(metadata, { strict: true });
+      showToast("Project restored from backup.");
+    } catch (error) {
+      console.error("[Grimoire] restored project open failed:", error);
+      showToast(`Backup restored, but the project did not open: ${describeError(error)}`);
     }
   }, [loadProjectIntoWorkspace, showToast]);
 
@@ -772,6 +864,8 @@ export function App() {
     showToast,
     // An archived item takes no insertion (#118).
     archivingItemIds.has(loadedItemId),
+    // A restore replaces the database behind the same project path.
+    dataReloadToken,
   );
 
   // ── Shell class ──
@@ -906,6 +1000,9 @@ export function App() {
               <button className="button button-secondary" type="button" onClick={handleOpenProject}>
                 <Archive size={16} /> Open Existing Project
               </button>
+              <button className="button button-secondary" type="button" onClick={handleChooseRecoveryProject}>
+                <History size={16} /> Restore from Backup
+              </button>
               <button className="button button-secondary" type="button" onClick={handleLoadDemo}>
                 <FileText size={16} /> Load Demo
               </button>
@@ -956,6 +1053,44 @@ export function App() {
             )}
           </div>
         </section>
+      )}
+
+      {/* Recovery: list and restore a backup before the project database opens. */}
+      {recoveryPath && (
+        <div
+          className="recovery-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setRecoveryPath(null);
+          }}
+        >
+          <div className="recovery-panel" role="dialog" aria-modal="true" aria-labelledby="recovery-title">
+            <div className="recovery-header">
+              <div>
+                <h2 id="recovery-title">Restore from backup</h2>
+                <p className="recovery-path">{compactPath(recoveryPath)}</p>
+              </div>
+              <button
+                className="icon-button"
+                type="button"
+                aria-label="Close restore dialog"
+                onClick={() => setRecoveryPath(null)}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <p className="tool-hint">
+              Choose a backup below. This works even when the project database cannot open.
+            </p>
+            <ProjectBackups
+              projectPath={recoveryPath}
+              onBeforeRestore={async () => {}}
+              onRestored={() => {
+                if (recoveryPath) return handleRecoveryRestored(recoveryPath);
+              }}
+            />
+          </div>
+        </div>
       )}
 
       {/* Workspace */}
@@ -1042,6 +1177,7 @@ export function App() {
               ) : (
                 project && tauriState === "awake" ? (
                   <StoryPlanPanel
+                    key={`${project.projectPath}:${dataReloadToken}`}
                     projectPath={project.projectPath}
                     vaultItems={vaultFlatItems}
                     showToast={showToast}

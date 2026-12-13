@@ -70,7 +70,7 @@ The app does not include telemetry, analytics SDKs, bundled model weights, hoste
 
 ### Backups
 
-Grimoire keeps database backups in the project's `backups/` folder. It makes one before a schema upgrade and at most one per hour when you open a project. You can make one at any time from **Settings → Project Backups**. A restore replaces the current project data, so Grimoire saves a safety copy first. The newest 25 backups are kept.
+Grimoire keeps database backups in the project's `backups/` folder. It makes one before a schema upgrade and at most one per hour when you open a project. You can make one at any time from **Settings → Project Backups**. If a project database cannot open, use **Restore from Backup** on the project picker; it lists the backups without opening the damaged database. A restore replaces the current project data, so Grimoire saves a safety copy first and upgrades the selected copy before it replaces the live file. The newest 25 backups are kept.
 
 ## Vault Memory System
 

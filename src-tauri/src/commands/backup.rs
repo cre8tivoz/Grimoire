@@ -2,6 +2,7 @@ use super::*;
 use crate::helpers::{timestamp, timestamp_nanos};
 use rusqlite::backup::Backup;
 use rusqlite::OpenFlags;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Backups live inside the project folder, next to `grimoire.sqlite`.
@@ -16,6 +17,56 @@ const BACKUP_STEP_PAUSE: Duration = Duration::from_millis(5);
 
 fn backups_dir(project_dir: &Path) -> PathBuf {
     project_dir.join(BACKUP_DIR)
+}
+
+/// True while this process replaces a project database. Other commands must
+/// not open the same project for writing during that window.
+static RESTORE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+pub fn restore_in_progress() -> bool {
+    RESTORE_IN_PROGRESS.load(Ordering::SeqCst)
+}
+
+struct RestoreGuard;
+
+impl RestoreGuard {
+    fn begin() -> Self {
+        RESTORE_IN_PROGRESS.store(true, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for RestoreGuard {
+    fn drop(&mut self) {
+        RESTORE_IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The backups folder must be a real folder inside the project. A link could
+/// send writes, reads or pruning outside the project, so refuse it.
+fn validate_backups_dir(project_dir: &Path) -> CommandResult<PathBuf> {
+    let dir = backups_dir(project_dir);
+    if !dir.exists() {
+        return Ok(dir);
+    }
+    let file_type = fs::symlink_metadata(&dir)
+        .map_err(|error| format!("Could not read the backups folder: {error}"))?
+        .file_type();
+    if !file_type.is_dir() {
+        return Err("The backups path is not a folder.".to_string());
+    }
+    let project_root = project_dir
+        .canonicalize()
+        .map_err(|error| format!("Could not resolve the project folder: {error}"))?;
+    let real_dir = dir
+        .canonicalize()
+        .map_err(|error| format!("Could not resolve the backups folder: {error}"))?;
+    if real_dir != project_root.join(BACKUP_DIR) {
+        return Err(
+            "The backups folder must be a real folder inside the project, not a link.".to_string(),
+        );
+    }
+    Ok(dir)
 }
 
 fn normalize_kind(kind: &str) -> &str {
@@ -38,10 +89,15 @@ fn is_backup_file_name(name: &str) -> bool {
 }
 
 fn backup_kind(name: &str) -> &str {
+    // `grimoire-<20 digit stamp>-<kind>.sqlite`. Split after the stamp, so a
+    // kind that contains a hyphen (pre-restore) stays whole.
     name.strip_suffix(".sqlite")
-        .and_then(|rest| rest.rsplit_once('-'))
+        .and_then(|rest| rest.strip_prefix("grimoire-"))
+        .and_then(|rest| rest.split_once('-'))
+        .filter(|(stamp, kind)| {
+            !kind.is_empty() && stamp.chars().all(|character| character.is_ascii_digit())
+        })
         .map(|(_, kind)| kind)
-        .filter(|kind| !kind.is_empty())
         .unwrap_or("unknown")
 }
 
@@ -225,9 +281,10 @@ fn create_backup_from_connection_inner(
     protected: Option<&str>,
 ) -> CommandResult<ProjectBackup> {
     let kind = normalize_kind(kind);
-    let dir = backups_dir(project_dir);
+    let dir = validate_backups_dir(project_dir)?;
     fs::create_dir_all(&dir)
         .map_err(|error| format!("Could not create the backups folder: {error}"))?;
+    let dir = validate_backups_dir(project_dir)?;
 
     // The source must stay usable while the copy runs. The destination is a
     // temporary file: a crash leaves a `tmp-` file, not a half backup with a
@@ -328,53 +385,87 @@ fn restore_database_into(source_path: &Path, destination: &mut Connection) -> Co
     Ok(())
 }
 
-/// A damaged database cannot be a backup-API destination. Build a fresh file,
-/// then replace the damaged one. The damaged file is kept out of the backup
-/// list, so the app never offers it as a restore point.
-fn restore_to_new_file(
-    backup_path: &Path,
-    project_dir: &Path,
-    live_path: &Path,
-) -> CommandResult<()> {
-    let temp_path = project_dir.join(format!("grimoire.restore-{:020}.sqlite", timestamp_nanos()));
-    let _ = fs::remove_file(&temp_path);
-    let restore = (|| -> CommandResult<()> {
-        let mut destination = Connection::open(&temp_path)
+/// Build and upgrade a restored copy beside the live database. Nothing is
+/// replaced until this step succeeds, so an old or broken schema cannot reach
+/// the live file.
+fn stage_restored_database(backup_path: &Path, project_dir: &Path) -> CommandResult<PathBuf> {
+    let staged_path =
+        project_dir.join(format!("grimoire.restore-{:020}.sqlite", timestamp_nanos()));
+    let _ = fs::remove_file(&staged_path);
+    let prepare = (|| -> CommandResult<()> {
+        let mut destination = Connection::open(&staged_path)
             .map_err(|error| format!("Could not create the restored database: {error}"))?;
         restore_database_into(backup_path, &mut destination)?;
         drop(destination);
-        verify_database_file(&temp_path)
+        verify_database_file(&staged_path)?;
+        let mut staged = Connection::open(&staged_path)
+            .map_err(|error| format!("Could not prepare the restored database: {error}"))?;
+        super::schema::run_migrations(&mut staged)?;
+        drop(staged);
+        verify_database_file(&staged_path)
     })();
-    if let Err(error) = restore {
-        let _ = fs::remove_file(&temp_path);
+    if let Err(error) = prepare {
+        let _ = fs::remove_file(&staged_path);
         return Err(error);
     }
+    Ok(staged_path)
+}
 
+/// Install a prepared file when the live database cannot be a backup-API
+/// destination. The damaged file is kept out of the backup list, so the app
+/// never offers it as a restore point.
+fn install_staged_database(
+    staged_path: &Path,
+    backups: &Path,
+    live_path: &Path,
+) -> CommandResult<()> {
     let had_live = live_path.exists();
-    let corrupt_path =
-        backups_dir(project_dir).join(format!("corrupt-{:020}.sqlite", timestamp_nanos()));
+    let corrupt_path = backups.join(format!("corrupt-{:020}.sqlite", timestamp_nanos()));
     if had_live {
-        if let Err(error) = fs::create_dir_all(backups_dir(project_dir)) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(format!(
-                "Could not keep the damaged project database: {error}"
-            ));
-        }
-        if let Err(error) = fs::rename(live_path, &corrupt_path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(format!(
-                "Could not move the damaged project database: {error}"
-            ));
-        }
+        fs::rename(live_path, &corrupt_path)
+            .map_err(|error| format!("Could not move the damaged project database: {error}"))?;
     }
-    if let Err(error) = fs::rename(&temp_path, live_path) {
-        let _ = fs::remove_file(&temp_path);
+    if let Err(error) = fs::rename(staged_path, live_path) {
         if had_live {
             let _ = fs::rename(&corrupt_path, live_path);
         }
         return Err(format!("Could not replace the project database: {error}"));
     }
     Ok(())
+}
+
+/// A restore can be interrupted after the live file is moved and before the
+/// prepared file is installed. On the next open, adopt the newest prepared
+/// file when the live database is missing.
+pub fn finish_interrupted_restore(project_dir: &Path, live_path: &Path) {
+    if live_path.is_file() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(project_dir) else {
+        return;
+    };
+    let mut staged: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_type()
+                .map(|file_type| file_type.is_file())
+                .unwrap_or(false)
+        })
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.starts_with("grimoire.restore-") && name.ends_with(".sqlite"))
+                .unwrap_or(false)
+        })
+        .collect();
+    staged.sort();
+    for path in staged.into_iter().rev() {
+        if verify_database_file(&path).is_ok() && fs::rename(&path, live_path).is_ok() {
+            return;
+        }
+    }
 }
 
 fn session_backup_is_due(now: u128, latest: Option<u128>) -> bool {
@@ -387,7 +478,8 @@ fn session_backup_is_due(now: u128, latest: Option<u128>) -> bool {
 #[tauri::command]
 pub fn project_backups_list(project_path: String) -> CommandResult<Vec<ProjectBackup>> {
     let project_dir = super::validate_project_dir(PathBuf::from(project_path))?;
-    read_backups(&backups_dir(&project_dir))
+    let backups = validate_backups_dir(&project_dir)?;
+    read_backups(&backups)
 }
 
 #[tauri::command]
@@ -400,7 +492,8 @@ pub fn project_backup_create(project_path: String) -> CommandResult<ProjectBacku
 #[tauri::command]
 pub fn project_backup_session(project_path: String) -> CommandResult<Option<ProjectBackup>> {
     let project_dir = super::validate_project_dir(PathBuf::from(&project_path))?;
-    let latest_session = read_backups(&backups_dir(&project_dir))?
+    let backups = validate_backups_dir(&project_dir)?;
+    let latest_session = read_backups(&backups)?
         .into_iter()
         .find(|backup| backup.kind == "session")
         .map(|backup| backup_nanos(&backup.file_name));
@@ -420,7 +513,8 @@ pub fn project_backup_restore(
     if !is_backup_file_name(&file_name) {
         return Err("Invalid backup file name.".to_string());
     }
-    let backup_path = backups_dir(&project_dir).join(&file_name);
+    let backups = validate_backups_dir(&project_dir)?;
+    let backup_path = backups.join(&file_name);
     let file_metadata = fs::symlink_metadata(&backup_path)
         .map_err(|_| "That backup file does not exist.".to_string())?;
     if !file_metadata.file_type().is_file() {
@@ -439,35 +533,55 @@ pub fn project_backup_restore(
         return Err("Project database path traversal detected.".to_string());
     }
     let live_path = PathBuf::from(&metadata.database_path);
+    // Other commands must not write this project while its database is being
+    // replaced. Drop the guard on every return path.
+    let _restore = RestoreGuard::begin();
+    let staged_path = stage_restored_database(&backup_path, &project_dir)?;
     let safety = if database_file_is_readable(&live_path) {
-        let mut live = Connection::open(&live_path)
-            .map_err(|error| format!("Could not open the project database: {error}"))?;
+        let mut live = match Connection::open(&live_path) {
+            Ok(live) => live,
+            Err(error) => {
+                let _ = fs::remove_file(&staged_path);
+                return Err(format!("Could not open the project database: {error}"));
+            }
+        };
         // The safety copy is the way back if the restore fails halfway. Keep
         // the selected source out of the retention cleanup during this copy.
-        let safety = create_backup_from_connection_inner(
+        let safety = match create_backup_from_connection_inner(
             &live,
             &project_dir,
             "pre-restore",
             Some(file_name.as_str()),
-        )?;
-        if let Err(error) = restore_database_into(&backup_path, &mut live) {
-            let safety_path = backups_dir(&project_dir).join(&safety.file_name);
+        ) {
+            Ok(safety) => safety,
+            Err(error) => {
+                let _ = fs::remove_file(&staged_path);
+                return Err(error);
+            }
+        };
+        if let Err(error) = restore_database_into(&staged_path, &mut live) {
+            let safety_path = backups.join(&safety.file_name);
             let recovered = restore_database_into(&safety_path, &mut live).is_ok();
             let recovery = if recovered {
                 "The current project was put back."
             } else {
                 "The current project may be incomplete. Use a backup file in the project folder to recover."
             };
+            let _ = fs::remove_file(&staged_path);
             return Err(format!("Could not restore the backup. {recovery} {error}"));
         }
         drop(live);
         Some(safety)
     } else {
-        // A missing or damaged file cannot hold a safety copy. Build the
-        // restored database beside it, then replace it in one step.
-        restore_to_new_file(&backup_path, &project_dir, &live_path)?;
+        // A missing or damaged file cannot hold a safety copy. Install the
+        // prepared database, and keep the damaged file out of the list.
+        if let Err(error) = install_staged_database(&staged_path, &backups, &live_path) {
+            let _ = fs::remove_file(&staged_path);
+            return Err(error);
+        }
         None
     };
+    let _ = fs::remove_file(&staged_path);
 
     if let Err(error) = super::initialise_database(&metadata, false) {
         let safety_name = safety
@@ -694,6 +808,86 @@ mod tests {
 
         let err = project_backup_restore(project_path, backup.file_name).unwrap_err();
         assert!(err.contains("newer version"));
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn backup_kind_keeps_a_hyphenated_kind() {
+        assert_eq!(
+            backup_kind("grimoire-00000000000000000001-pre-restore.sqlite"),
+            "pre-restore"
+        );
+        assert_eq!(
+            backup_kind("grimoire-00000000000000000001-manual.sqlite"),
+            "manual"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_linked_backups_folder() {
+        let (project_dir, _) = test_project();
+        let project_path = project_dir.to_string_lossy().to_string();
+        let outside =
+            std::env::temp_dir().join(format!("grimoire_backup_link_{}", timestamp_nanos()));
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, backups_dir(&project_dir)).unwrap();
+
+        let error = project_backups_list(project_path).unwrap_err();
+        assert!(error.contains("backups"), "{error}");
+
+        let _ = fs::remove_file(backups_dir(&project_dir));
+        let _ = fs::remove_dir_all(&project_dir);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn restores_an_older_schema_after_preparing_it() {
+        let (project_dir, _) = test_project();
+        let project_path = project_dir.to_string_lossy().to_string();
+        let backup = {
+            let connection = super::open_project_database(&project_path).unwrap();
+            insert_wing(&connection, "wing_original", "Original");
+            connection
+                .execute("DELETE FROM schema_migrations", [])
+                .unwrap();
+            create_backup_from_connection(&connection, &project_dir, "manual").unwrap()
+        };
+
+        let response = project_backup_restore(project_path.clone(), backup.file_name).unwrap();
+        assert!(response.safety_backup.is_some());
+
+        let restored = super::open_project_database(&project_path).unwrap();
+        assert_eq!(wing_names(&restored), vec!["Original"]);
+        assert_eq!(
+            database_schema_version(&restored).unwrap(),
+            super::schema::SCHEMA_VERSION
+        );
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn adopts_a_prepared_restore_when_the_live_file_is_gone() {
+        let (project_dir, metadata) = test_project();
+        let project_path = project_dir.to_string_lossy().to_string();
+        let backup = {
+            let connection = super::open_project_database(&project_path).unwrap();
+            insert_wing(&connection, "wing_original", "Original");
+            create_backup_from_connection(&connection, &project_dir, "manual").unwrap()
+        };
+        let backup_path = backups_dir(&project_dir).join(&backup.file_name);
+        let staged = stage_restored_database(&backup_path, &project_dir).unwrap();
+        assert!(staged.is_file());
+        fs::remove_file(&metadata.database_path).unwrap();
+
+        finish_interrupted_restore(
+            Path::new(&metadata.project_path),
+            Path::new(&metadata.database_path),
+        );
+
+        assert!(Path::new(&metadata.database_path).is_file());
+        let restored = Connection::open(&metadata.database_path).unwrap();
+        assert_eq!(wing_names(&restored), vec!["Original"]);
         let _ = fs::remove_dir_all(&project_dir);
     }
 

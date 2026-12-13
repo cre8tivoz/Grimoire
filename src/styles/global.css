@@ -1225,6 +1225,56 @@ select:focus-visible,
   margin: 0;
 }
 
+/* Recovery picker: restore without opening the live database (issue #136). */
+.recovery-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(5, 6, 7, 0.78);
+  backdrop-filter: blur(12px);
+}
+
+.recovery-panel {
+  width: min(560px, 100%);
+  max-height: min(760px, calc(100vh - 48px));
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  padding: 20px;
+  background: var(--panel-surface, #171310);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+}
+
+.recovery-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 8px;
+}
+
+.recovery-header h2 {
+  margin: 0;
+  color: var(--parchment-primary);
+  font-family: "Merriweather", "Crimson Text", "Crimson Pro", Georgia, serif;
+  font-size: 24px;
+}
+
+.recovery-path {
+  margin: 4px 0 0;
+  color: var(--parchment-muted);
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.recovery-panel .settings-section {
+  border-top: 1px solid var(--border-subtle);
+  margin-top: 12px;
+}
+
 .animate-spin {
   animation: spin 900ms linear infinite;
 }
