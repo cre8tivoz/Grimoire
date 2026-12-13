@@ -11,6 +11,18 @@ vi.mock("lucide-react", () => ({
   Globe: (props: any) => <span {...props} />,
   Key: (props: any) => <span {...props} />,
   Trash2: (props: any) => <span {...props} />,
+  DatabaseBackup: (props: any) => <span {...props} />,
+  HardDriveDownload: (props: any) => <span {...props} />,
+  Loader2: (props: any) => <span {...props} />,
+  RotateCcw: (props: any) => <span {...props} />,
+}));
+
+vi.mock("../app/backup", () => ({
+  // These tests check the rest of Settings. A pending list keeps the backup
+  // panel quiet, so it cannot update state outside the test's act() block.
+  listProjectBackups: vi.fn(() => new Promise(() => {})),
+  createProjectBackup: vi.fn(),
+  restoreProjectBackup: vi.fn(),
 }));
 
 const defaults = {
@@ -29,6 +41,8 @@ const defaults = {
   onApiKeySave: vi.fn(),
   onApiKeyDelete: vi.fn(),
   hasApiKey: false,
+  onBeforeRestore: vi.fn(async () => {}),
+  onProjectRestored: vi.fn(async () => {}),
 };
 
 describe("SettingsPanel", () => {

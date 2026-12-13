@@ -653,6 +653,27 @@ pub struct StoryRegenerateResponse {
     pub candidates: Vec<StoryRegenerateCandidate>,
 }
 
+// ── Project backups ──
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectBackup {
+    pub file_name: String,
+    /// Unix seconds, read from the backup file name.
+    pub created_at: String,
+    pub size_bytes: u64,
+    /// "migration", "session", "manual", or "pre-restore".
+    pub kind: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreBackupResponse {
+    pub restored_from: String,
+    /// Set when the current database could be copied before the restore.
+    pub safety_backup: Option<String>,
+}
+
 // Note: AI provider types (AiProviderKind, AiProviderSettings, etc.) are in ai/mod.rs
 // and imported at the top of main.rs. Do not duplicate them here.
 // The OllamaModel From<AiModelInfo> impl is also in ai/mod.rs to avoid circular deps.

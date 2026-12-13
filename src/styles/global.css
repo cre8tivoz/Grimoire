@@ -1177,6 +1177,104 @@ select:focus-visible,
   font-size: 15px;
 }
 
+/* Project backups (issue #136). */
+.backup-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.backup-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.backup-row-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.backup-when {
+  color: var(--parchment-primary);
+  font-size: 12px;
+}
+
+.backup-meta {
+  color: var(--parchment-muted);
+  font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+}
+
+.backup-confirm {
+  display: grid;
+  gap: 6px;
+  max-width: 260px;
+}
+
+.backup-confirm .inline-error {
+  margin: 0;
+}
+
+/* Recovery picker: restore without opening the live database (issue #136). */
+.recovery-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(5, 6, 7, 0.78);
+  backdrop-filter: blur(12px);
+}
+
+.recovery-panel {
+  width: min(560px, 100%);
+  max-height: min(760px, calc(100vh - 48px));
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  padding: 20px;
+  background: var(--obsidian-panel);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+}
+
+.recovery-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 8px;
+}
+
+.recovery-header h2 {
+  margin: 0;
+  color: var(--parchment-primary);
+  font-family: "Merriweather", "Crimson Text", "Crimson Pro", Georgia, serif;
+  font-size: 24px;
+}
+
+.recovery-path {
+  margin: 4px 0 0;
+  color: var(--parchment-muted);
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.recovery-panel .settings-section {
+  border-top: 1px solid var(--border-subtle);
+  margin-top: 12px;
+}
+
 .animate-spin {
   animation: spin 900ms linear infinite;
 }

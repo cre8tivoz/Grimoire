@@ -23,6 +23,8 @@ export function useCoWriter(
   showToast: (msg: string) => void,
   /** True while the active item is archiving, so no text can land in it. */
   insertBlocked = false,
+  /** Bumped when a restore replaces the database behind the same path. */
+  resetToken = 0,
 ) {
   const canUseNative = tauriState === "awake" && projectPath !== null;
 
@@ -84,13 +86,21 @@ export function useCoWriter(
     setCloudDisclosureCopy("");
     setActiveProvider("ollama");
     setActiveProviderSettings(null);
+    setProviderModels(null);
+    setModelDraft("");
+    setModelOptions([]);
+    setApiKeyDraft("");
+    setBaseUrlDraft("");
+    setEngineState("idle");
+    setEngineError(null);
     setCowriterState("idle");
     setCowriterStatus("Ask a grounded question across the Vault.");
     setCowriterAnswer("");
     setCowriterError(null);
     setRetrievalResults([]);
     setAnswerWardHits([]);
-  }, [projectPath]);
+    setWards([]);
+  }, [projectPath, resetToken]);
 
   // Load provider settings when project changes. The project generation is
   // read before the call, and a late answer is dropped: it must not restore the
@@ -111,7 +121,7 @@ export function useCoWriter(
       if (projectGenerationRef.current !== generation) return;
       setEngineStatus("Could not load provider settings.");
     }
-  }, [canUseNative, projectPath]);
+  }, [canUseNative, projectPath, resetToken]);
 
   useEffect(() => {
     refreshProviderSettings();
@@ -124,7 +134,7 @@ export function useCoWriter(
       const response = await listWards(projectPath);
       setWards(response);
     } catch { /* empty */ }
-  }, [canUseNative, projectPath]);
+  }, [canUseNative, projectPath, resetToken]);
 
   useEffect(() => {
     refreshWards();

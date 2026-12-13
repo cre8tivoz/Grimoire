@@ -18,7 +18,7 @@ mod storyplan_context;
 mod storyplan_e2e_tests;
 
 use commands::{
-    ai as ai_cmds, app_exit, db_init as db_init_cmds, export as export_cmds, ollama as ollama_cmds,
+    ai as ai_cmds, app_exit, backup as backup_cmds, db_init as db_init_cmds, export as export_cmds, ollama as ollama_cmds,
     project as project_cmds, search as search_cmds, storyplan as storyplan_cmds,
     vault as vault_cmds, wards as wards_cmds,
 };
@@ -29,6 +29,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             app_exit,
+            backup_cmds::project_backups_list,
+            backup_cmds::project_backup_create,
+            backup_cmds::project_backup_session,
+            backup_cmds::project_backup_restore,
             project_cmds::app_ping,
             project_cmds::project_create,
             project_cmds::project_demo_open,

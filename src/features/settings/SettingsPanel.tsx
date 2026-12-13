@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { Settings, X, Moon, SunMedium, Globe, Key, Trash2 } from "lucide-react";
 import type { AiProviderKind } from "../../app/ai";
 import { providerLabels } from "../../app/ai";
+import { ProjectBackups } from "./ProjectBackups";
 
 interface SettingsPanelProps {
   isOpen: boolean;
@@ -20,6 +21,10 @@ interface SettingsPanelProps {
   onApiKeySave: () => void;
   onApiKeyDelete: () => void;
   hasApiKey: boolean;
+  /** Flush unsaved edits before a backup restore replaces them. */
+  onBeforeRestore: () => Promise<void>;
+  /** Reload the project after a backup restore. */
+  onProjectRestored: () => void | Promise<void>;
 }
 
 export function SettingsPanel({
@@ -38,6 +43,8 @@ export function SettingsPanel({
   onApiKeySave,
   onApiKeyDelete,
   hasApiKey,
+  onBeforeRestore,
+  onProjectRestored,
 }: SettingsPanelProps) {
   useEffect(() => {
     if (!isOpen) return;
@@ -80,6 +87,14 @@ export function SettingsPanel({
           <p className="tool-hint">A project keeps the name you gave it when you created it.</p>
           <p className="tool-hint">{projectPath}</p>
         </div>
+
+        {projectPath ? (
+          <ProjectBackups
+            projectPath={projectPath}
+            onBeforeRestore={onBeforeRestore}
+            onRestored={onProjectRestored}
+          />
+        ) : null}
 
         <div className="settings-section">
           <h3><Moon size={14} aria-hidden="true" /> Appearance</h3>
