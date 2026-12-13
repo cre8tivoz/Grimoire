@@ -1177,6 +1177,54 @@ select:focus-visible,
   font-size: 15px;
 }
 
+/* Project backups (issue #136). */
+.backup-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.backup-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.backup-row-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.backup-when {
+  color: var(--parchment-primary);
+  font-size: 12px;
+}
+
+.backup-meta {
+  color: var(--parchment-muted);
+  font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+}
+
+.backup-confirm {
+  display: grid;
+  gap: 6px;
+  max-width: 260px;
+}
+
+.backup-confirm .inline-error {
+  margin: 0;
+}
+
 .animate-spin {
   animation: spin 900ms linear infinite;
 }

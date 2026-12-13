@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod backup;
 pub mod db_init;
 pub mod export;
 pub mod ollama;
@@ -230,6 +231,26 @@ pub fn initialise_database(
     connection
         .execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(|error| format!("Could not enable SQLite foreign keys: {error}"))?;
+
+    // A schema upgrade changes the writer's database. Keep the version that
+    // still opens before the first migration runs (#136). A failed backup
+    // stops the upgrade: opening a project without a way back is worse.
+    let database_path = if Path::new(&metadata.database_path).is_relative() {
+        proj_dir.join(&metadata.database_path)
+    } else {
+        PathBuf::from(&metadata.database_path)
+    };
+    let has_database = metadata.database_path != ":memory:"
+        && database_path.is_file()
+        && fs::metadata(&database_path)
+            .map(|file| file.len() >= 1)
+            .unwrap_or(false);
+    if has_database {
+        let version = self::backup::database_schema_version(&connection)?;
+        if version < self::schema::SCHEMA_VERSION {
+            self::backup::create_backup_from_connection(&connection, &proj_dir, "migration")?;
+        }
+    }
 
     self::schema::run_migrations(&mut connection)?;
 

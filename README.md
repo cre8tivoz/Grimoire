@@ -63,9 +63,14 @@ Every project is a local `.grimoire` folder containing:
 - Grimoire Vault (your Wings, Halls, Rooms, Drawers, Items)
 - Writing items and search chunks
 - Wards (banned words and phrases)
+- Backups (automatic before upgrades, plus manual copies)
 - Exports
 
 The app does not include telemetry, analytics SDKs, bundled model weights, hosted sync, or a required cloud account.
+
+### Backups
+
+Grimoire keeps database backups in the project's `backups/` folder. It makes one before a schema upgrade and at most one per hour when you open a project. You can make one at any time from **Settings → Project Backups**. A restore replaces the current project data, so Grimoire saves a safety copy first. The newest 25 backups are kept.
 
 ## Vault Memory System
 

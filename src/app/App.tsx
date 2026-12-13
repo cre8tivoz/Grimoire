@@ -17,6 +17,7 @@ import {
   exportVaultItemsJson, fallbackVaultTree, flattenVaultItems, manuscriptExport,
   type VaultItemNode, type VaultTreeResponse, type VaultItemDetail,
 } from "./vault";
+import { createSessionBackup } from "./backup";
 import { useCoWriter } from "../features/cowriter/useCoWriter";
 import { CoWriterPanel } from "../features/cowriter/CoWriterPanel";
 import { CloudDisclosureDialog } from "../features/cowriter/CloudDisclosureDialog";
@@ -140,6 +141,8 @@ export function App() {
   const writesFailedRef = useRef(false);
   /** Counts finished writes, so autosave resumes after another item's write. */
   const [saveEpoch, setSaveEpoch] = useState(0);
+  /** Bumped after a restore, so the editor reloads even for the same item. */
+  const [dataReloadToken, setDataReloadToken] = useState(0);
   /** Items whose archive is running. Their editors take no new edits. */
   const [archivingItemIds, setArchivingItemIds] = useState<Set<string>>(() => new Set());
   /** The same ids, for checks that run outside render. */
@@ -329,6 +332,11 @@ export function App() {
     setView("workspace");
     recordRecentProject(metadata);
     setRecentProjects(getRecentProjects());
+    // A quiet safety copy. Failure must not stop the writer from opening the
+    // project; the Backups section in Settings shows any real error.
+    void createSessionBackup(metadata.projectPath).catch((error) => {
+      console.warn("[Grimoire] session backup failed:", error);
+    });
     try {
       const tree = await loadVaultTree(metadata.projectPath);
       setVaultTree(tree);
@@ -336,6 +344,26 @@ export function App() {
       if (first) setActiveItemId(first.id);
     } catch { /* empty project */ }
   }, [flushAutosave]);
+
+  /** Flush the last edits, then drop their queued state: a restore replaces them. */
+  const prepareForRestore = useCallback(async () => {
+    await flushAutosave();
+    pendingSavesRef.current.clear();
+    dirtyItemsRef.current.clear();
+    latestEditRef.current.clear();
+    skippedLoadsRef.current.clear();
+    writesFailedRef.current = false;
+  }, [flushAutosave]);
+
+  /** Reload the project from the restored database. */
+  const handleProjectRestored = useCallback(async () => {
+    if (!project) return;
+    loadedKeyRef.current = "";
+    setDataReloadToken((token) => token + 1);
+    setSettingsOpen(false);
+    await loadProjectIntoWorkspace(project);
+    showToast("Project restored from backup.");
+  }, [loadProjectIntoWorkspace, project, showToast]);
 
   // Boot
   useEffect(() => {
@@ -407,7 +435,7 @@ export function App() {
     }
     load();
     return () => { cancelled = true; };
-  }, [activeItem, project, saveEpoch, tauriState]);
+  }, [activeItem, dataReloadToken, project, saveEpoch, tauriState]);
 
   // Autosave: record the edit, then write it after a pause.
   useEffect(() => {
@@ -1216,6 +1244,8 @@ export function App() {
         onThemeChange={setTheme}
         projectName={project?.name ?? ""}
         projectPath={project?.projectPath ?? ""}
+        onBeforeRestore={prepareForRestore}
+        onProjectRestored={handleProjectRestored}
         ollamaUrl={coWriter.baseUrlDraft ?? "http://127.0.0.1:11434"}
         onOllamaUrlChange={coWriter.setBaseUrlDraft}
         activeProvider={coWriter.activeProvider}
