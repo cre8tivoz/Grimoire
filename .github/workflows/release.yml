@@ -40,6 +40,16 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      # A tag is the last gate before users download a build, so the suites run
+      # here too: a release can no longer ship code that never passed a test
+      # (issue #97). CI still runs them on every pull request.
+      - name: Run frontend tests
+        run: npm test
+
+      - name: Run Rust tests
+        run: cargo test
+        working-directory: src-tauri
+
       # The README promises macOS on Apple Silicon and Intel, so both arches are
       # compiled and joined into one universal app. A tag run is the only place
       # this happens, so pull requests never pay for it.
@@ -122,7 +132,9 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           draft: false
-          prerelease: true
+          # A stable tag (v1.0.0) is the latest release; a tag with a dash
+          # (v1.1.0-beta.1) stays a prerelease (issue #97).
+          prerelease: ${{ contains(github.ref_name, '-') }}
           body: |
             ## Installation
 
@@ -173,6 +185,14 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      # Same gate as the macOS job: tests first, then packaging (issue #97).
+      - name: Run frontend tests
+        run: npm test
+
+      - name: Run Rust tests
+        run: cargo test
+        working-directory: src-tauri
+
       - name: Build Tauri app (NSIS installer)
         run: npm run tauri -- build --bundles nsis
 
@@ -196,7 +216,9 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           draft: false
-          prerelease: true
+          # A stable tag (v1.0.0) is the latest release; a tag with a dash
+          # (v1.1.0-beta.1) stays a prerelease (issue #97).
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             src-tauri/target/release/bundle/nsis/*-setup.exe
             grimoire-exe-sha256.txt
