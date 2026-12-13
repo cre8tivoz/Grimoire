@@ -748,8 +748,9 @@ mod tests {
         let lock_path = project_dir.join(CREATE_LOCK_FILE);
         fs::write(&lock_path, "legacy token").unwrap();
 
+        // Read only after the release: on Windows the exclusive lock blocks a
+        // read through a second handle, even inside this process.
         acquire_create_lock(&project_dir).unwrap();
-        assert_eq!(fs::read_to_string(&lock_path).unwrap(), "legacy token");
         release_create_lock(&project_dir);
         assert_eq!(fs::read_to_string(&lock_path).unwrap(), "legacy token");
 
