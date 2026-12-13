@@ -276,22 +276,35 @@ fn create_backup_from_connection_inner(
     backup_entry(&final_path)
 }
 
+fn sqlite_is_busy(error: &rusqlite::Error) -> bool {
+    match error {
+        rusqlite::Error::SqliteFailure(inner, _) => {
+            inner.code == rusqlite::ErrorCode::DatabaseBusy
+                || inner.code == rusqlite::ErrorCode::DatabaseLocked
+        }
+        _ => false,
+    }
+}
+
 fn database_is_readable(connection: &Connection) -> bool {
     // A missing or empty file has no schema, so there is nothing to copy.
-    let has_items: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'items'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
+    let has_items: i64 = match connection.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'items'",
+        [],
+        |row| row.get(0),
+    ) {
+        Ok(count) => count,
+        // A locked database is busy, not damaged. Do not replace its file.
+        Err(error) if sqlite_is_busy(&error) => return true,
+        Err(_) => return false,
+    };
     if has_items == 0 {
         return false;
     }
-    connection
-        .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
-        .map(|result| result == "ok")
-        .unwrap_or(false)
+    match connection.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0)) {
+        Ok(result) => result == "ok",
+        Err(error) => sqlite_is_busy(&error),
+    }
 }
 
 fn database_file_is_readable(path: &Path) -> bool {
@@ -568,6 +581,20 @@ mod tests {
 
         let restored = super::open_project_database(&project_path).unwrap();
         assert_eq!(wing_names(&restored), vec!["Original"]);
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn a_locked_database_is_not_treated_as_damaged() {
+        let (project_dir, metadata) = test_project();
+        let holder = Connection::open(&metadata.database_path).unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+        assert!(database_file_is_readable(Path::new(
+            &metadata.database_path
+        )));
+
+        holder.execute_batch("ROLLBACK").unwrap();
         let _ = fs::remove_dir_all(&project_dir);
     }
 
