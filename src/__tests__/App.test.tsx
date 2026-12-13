@@ -117,6 +117,27 @@ describe("App Header and Panel Accessibility", () => {
         tree: { wings: [], itemCount: 0 },
       });
       if (cmd === "get_ai_engine_status") return Promise.resolve({ provider: "ollama", activeModel: "llama3" });
+      if (cmd === "ai_get_provider_settings") return Promise.resolve({
+        activeProvider: "ollama",
+        providers: [{
+          provider: "ollama",
+          displayName: "Ollama",
+          baseUrl: null,
+          selectedModel: "llama3",
+          apiKeyPresent: false,
+          disclosureAcceptedAt: null,
+          enabled: true,
+        }],
+        cloudDisclosureCopy: "",
+      });
+      if (cmd === "chat_with_vault") return Promise.resolve({
+        provider: "ollama",
+        model: "llama3",
+        text: "New insight",
+        citations: [],
+        wardHits: [],
+        requestId: null,
+      });
       if (cmd === "list_banned_words") return Promise.resolve([]);
       return Promise.resolve([]);
     });
@@ -330,6 +351,91 @@ describe("App Header and Panel Accessibility", () => {
     await waitFor(() => expect(editor).toHaveValue("First body"));
     return editor;
   }
+
+  /** Holds every item write until release(), and reads back what it wrote. */
+  function holdWrites(extra?: (cmd: string, args?: unknown) => unknown) {
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    const stored: Record<string, string> = { "item-1": "First body", "item-2": "Second body" };
+    const updates: Array<{ itemId: string; content: string }> = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "db_update_item") {
+        const request = (args as { request: { itemId: string; title: string; content: string } }).request;
+        updates.push({ itemId: request.itemId, content: request.content });
+        await gate;
+        stored[request.itemId] = request.content;
+        return {
+          ...request,
+          id: request.itemId,
+          itemType: "chapter",
+          plainText: request.content,
+          wordCount: 2,
+          path: "Main Wing / Main Hall / Main Room / Main Drawer",
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      if (cmd === "db_get_item") {
+        const itemId = (args as { itemId?: string }).itemId ?? "item-1";
+        const base = (await defaultImpl(cmd, args)) as { content: string; plainText: string };
+        const content = stored[itemId] ?? base.content;
+        return { ...base, content, plainText: content };
+      }
+      const handled = extra?.(cmd, args);
+      if (handled !== undefined) return handled;
+      return defaultImpl(cmd, args);
+    });
+    return { release, updates };
+  }
+
+  it("loads the item again after its write, when the load was skipped", async () => {
+    const user = userEvent.setup();
+    const editor = await openDemoWithTwoItems(user);
+    const writes = holdWrites();
+
+    await user.clear(editor);
+    await user.type(editor, "The last line");
+    // The autosave pause ends and the write starts, but it does not finish.
+    await waitFor(() => expect(writes.updates).toHaveLength(1), { timeout: 3000 });
+
+    // Leave the item and come back while its write is still running.
+    await user.click(screen.getByTitle("Chapter 2"));
+    await user.click(screen.getByTitle("Chapter 1"));
+    expect(screen.getByLabelText("Editor")).toHaveValue("Second body");
+
+    await act(async () => { writes.release(); });
+
+    // The write lands, so the skipped load runs and the Canvas shows the text
+    // of the selected item again.
+    await waitFor(
+      () => expect(screen.getByLabelText("Editor")).toHaveValue("The last line"),
+      { timeout: 3000 },
+    );
+  });
+
+  it("keeps a Co-Writer insertion that arrives during a running save", async () => {
+    const user = userEvent.setup();
+    const editor = await openDemoWithTwoItems(user);
+    const writes = holdWrites();
+
+    await user.clear(editor);
+    await user.type(editor, "First line");
+    await waitFor(() => expect(writes.updates).toHaveLength(1), { timeout: 3000 });
+
+    // Co-Writer adds text while the save for this item is still running.
+    await user.type(screen.getByLabelText("Co-Writer question prompt"), "What next?");
+    await user.click(screen.getByRole("button", { name: /Ask Co-Writer/i }));
+    await user.click(await screen.findByLabelText("Insert answer into Canvas"));
+
+    // The switch flushes the insertion, after the running write.
+    await user.click(screen.getByTitle("Chapter 2"));
+    await act(async () => { writes.release(); });
+
+    await waitFor(
+      () => expect(writes.updates.at(-1)).toMatchObject({ itemId: "item-1", content: "First line\n\nNew insight" }),
+      { timeout: 3000 },
+    );
+  });
 
   it("writes the last edit before switching to another item", async () => {
     const user = userEvent.setup();
