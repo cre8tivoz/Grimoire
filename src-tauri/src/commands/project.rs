@@ -264,8 +264,9 @@ fn open_or_create_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMe
     }
 }
 
-/// Open a finished demo. The marker must exist before the path is validated or
-/// a lock is written, so a foreign folder is never touched.
+/// Open a finished demo. The marker must exist before the path is validated,
+/// so a foreign folder is never touched. The demo is published complete, so an
+/// open cannot catch a partial publish.
 fn open_existing_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMetadata> {
     match fs::symlink_metadata(project_dir) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
@@ -277,27 +278,16 @@ fn open_existing_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMet
         return Err(not_demo_error(project_dir));
     }
     let project_dir = super::validate_project_dir(project_dir.to_path_buf())?;
-    // Hold the claim for metadata work and seeding, so two Load Demo clicks
-    // cannot initialise the same database at the same time.
-    let lock_token = acquire_create_lock(&project_dir)?;
-    let outcome = (|| {
-        // The path could have been replaced before this call took the claim.
-        if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
+    let metadata = if super::has_project_metadata(&project_dir) {
+        let metadata = super::read_metadata(&project_dir)?;
+        if metadata.name != DEMO_PROJECT_NAME {
             return Err(not_demo_error(&project_dir));
         }
-        let metadata = if super::has_project_metadata(&project_dir) {
-            let metadata = super::read_metadata(&project_dir)?;
-            if metadata.name != DEMO_PROJECT_NAME {
-                return Err(not_demo_error(&project_dir));
-            }
-            metadata
-        } else {
-            super::load_or_create_metadata(&project_dir, DEMO_PROJECT_NAME)?
-        };
-        super::initialise_database(&metadata, true)
-    })();
-    release_create_lock(&project_dir, &lock_token);
-    outcome
+        metadata
+    } else {
+        super::load_or_create_metadata(&project_dir, DEMO_PROJECT_NAME)?
+    };
+    super::initialise_database(&metadata, true)
 }
 
 /// Build the whole demo in a staging folder, then rename it into place. A
@@ -327,15 +317,18 @@ fn create_demo_atomically(project_dir: &std::path::Path) -> CommandResult<Projec
         )
     })?;
 
-    let outcome = build_staged_demo(&staging_dir, project_dir).and_then(|()| {
+    let outcome = (|| {
+        let metadata = build_staged_demo(&staging_dir, project_dir)?;
         // Never replace an existing entry, including an empty folder another
         // creator made. If it appeared during the build, let the ownership
-        // checks decide what it is.
+        // checks decide what it is. On Unix an empty destination can still be
+        // replaced in the instant after this check; such a folder holds no
+        // project data, and every non-empty collision is refused.
         if fs::symlink_metadata(project_dir).is_ok() {
             return open_existing_demo(project_dir);
         }
         match fs::rename(&staging_dir, project_dir) {
-            Ok(()) => open_existing_demo(project_dir),
+            Ok(()) => Ok(metadata),
             Err(error) => {
                 if fs::symlink_metadata(project_dir).is_ok() {
                     open_existing_demo(project_dir)
@@ -347,7 +340,7 @@ fn create_demo_atomically(project_dir: &std::path::Path) -> CommandResult<Projec
                 }
             }
         }
-    });
+    })();
     // The staging folder is ours; it is gone after a successful rename.
     let _ = fs::remove_dir_all(&staging_dir);
     outcome
@@ -357,7 +350,7 @@ fn create_demo_atomically(project_dir: &std::path::Path) -> CommandResult<Projec
 fn build_staged_demo(
     staging_dir: &std::path::Path,
     project_dir: &std::path::Path,
-) -> CommandResult<()> {
+) -> CommandResult<ProjectMetadata> {
     write_demo_marker(staging_dir)?;
     let metadata = super::load_or_create_metadata(staging_dir, DEMO_PROJECT_NAME)?;
     super::initialise_database(&metadata, true)?;
@@ -367,28 +360,15 @@ fn build_staged_demo(
         .join(super::DATABASE_FILE)
         .to_string_lossy()
         .to_string();
-    super::write_metadata_at(staging_dir, &metadata)
+    super::write_metadata_at(staging_dir, &metadata)?;
+    Ok(metadata)
 }
 
 #[tauri::command]
 pub fn project_open(project_path: String) -> CommandResult<ProjectMetadata> {
     let project_dir = super::validate_project_dir(PathBuf::from(project_path))?;
     let metadata = super::read_metadata(&project_dir)?;
-    // Only a marked demo can be mid-seed. Ordinary projects keep their current
-    // behaviour and never write a claim file.
-    if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
-        return super::initialise_database(&metadata, false);
-    }
-    let lock_token = acquire_create_lock(&project_dir)?;
-    let outcome = (|| {
-        if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
-            return Err(not_demo_error(&project_dir));
-        }
-        let metadata = super::read_metadata(&project_dir)?;
-        super::initialise_database(&metadata, false)
-    })();
-    release_create_lock(&project_dir, &lock_token);
-    outcome
+    super::initialise_database(&metadata, false)
 }
 
 #[tauri::command]
@@ -519,32 +499,6 @@ mod tests {
         assert!(err.contains("not the Grimoire Demo"));
         assert!(project_dir.join("metadata.json").is_file());
         assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
-
-        let _ = fs::remove_dir_all(&project_dir);
-    }
-
-    #[test]
-    fn project_open_reports_a_live_demo_publish_as_busy() {
-        let project_dir = demo_test_dir("open_locked");
-        fs::create_dir_all(&project_dir).unwrap();
-        fs::write(project_dir.join(DEMO_MARKER_FILE), "demo").unwrap();
-        let metadata = ProjectMetadata {
-            name: DEMO_PROJECT_NAME.to_string(),
-            app_version: "1.0.0".to_string(),
-            schema_version: 1,
-            project_path: project_dir.to_string_lossy().to_string(),
-            database_path: project_dir
-                .join("grimoire.sqlite")
-                .to_string_lossy()
-                .to_string(),
-            created_at: "1".to_string(),
-            updated_at: "1".to_string(),
-        };
-        super::super::write_metadata(&metadata).unwrap();
-        fs::write(project_dir.join(CREATE_LOCK_FILE), "other").unwrap();
-
-        let err = project_open(project_dir.to_string_lossy().to_string()).unwrap_err();
-        assert!(err.contains("already in progress"));
 
         let _ = fs::remove_dir_all(&project_dir);
     }

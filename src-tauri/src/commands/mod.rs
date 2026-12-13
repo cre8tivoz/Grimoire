@@ -15,6 +15,7 @@ use crate::models::*;
 use rusqlite::{params, Connection};
 use std::{
     env, ffi::OsString, fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -187,8 +188,17 @@ pub fn write_metadata_at(project_dir: &Path, metadata: &ProjectMetadata) -> Comm
         "{METADATA_FILE}.tmp-{}",
         crate::helpers::timestamp_nanos()
     ));
-    fs::write(&temp_path, raw)
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)
         .map_err(|error| format!("Could not write project metadata: {error}"))?;
+    if let Err(error) = file.write_all(raw.as_bytes()) {
+        drop(file);
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("Could not write project metadata: {error}"));
+    }
+    drop(file);
     fs::rename(&temp_path, &metadata_path).map_err(|error| {
         let _ = fs::remove_file(&temp_path);
         format!("Could not write project metadata: {error}")
