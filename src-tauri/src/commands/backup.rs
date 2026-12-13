@@ -113,12 +113,26 @@ fn read_backups(dir: &Path) -> CommandResult<Vec<ProjectBackup>> {
     Ok(backups)
 }
 
-fn prune_backups(dir: &Path) -> CommandResult<()> {
+fn prune_backups(dir: &Path, protected: Option<&str>) -> CommandResult<()> {
     let mut names = backup_file_names(dir)?;
     names.sort_by(|left, right| right.cmp(left));
-    for name in names.into_iter().skip(MAX_BACKUPS) {
-        // A locked or removed file must not fail the backup that just ran.
-        let _ = fs::remove_file(dir.join(name));
+    // The file a restore is reading from must survive its own safety copy.
+    // Count it as one of the kept files, so the folder never grows past 25.
+    let max_unprotected = if protected.is_some() {
+        MAX_BACKUPS - 1
+    } else {
+        MAX_BACKUPS
+    };
+    let mut kept_unprotected = 0;
+    for name in names {
+        if Some(name.as_str()) == protected {
+            continue;
+        }
+        kept_unprotected += 1;
+        if kept_unprotected > max_unprotected {
+            // A locked or removed file must not fail the backup that just ran.
+            let _ = fs::remove_file(dir.join(name));
+        }
     }
     Ok(())
 }
@@ -201,6 +215,15 @@ pub fn create_backup_from_connection(
     project_dir: &Path,
     kind: &str,
 ) -> CommandResult<ProjectBackup> {
+    create_backup_from_connection_inner(source, project_dir, kind, None)
+}
+
+fn create_backup_from_connection_inner(
+    source: &Connection,
+    project_dir: &Path,
+    kind: &str,
+    protected: Option<&str>,
+) -> CommandResult<ProjectBackup> {
     let kind = normalize_kind(kind);
     let dir = backups_dir(project_dir);
     fs::create_dir_all(&dir)
@@ -249,7 +272,7 @@ pub fn create_backup_from_connection(
         let _ = fs::remove_file(&temp_path);
         format!("Could not save the backup: {error}")
     })?;
-    let _ = prune_backups(&dir);
+    let _ = prune_backups(&dir, protected);
     backup_entry(&final_path)
 }
 
@@ -271,6 +294,16 @@ fn database_is_readable(connection: &Connection) -> bool {
         .unwrap_or(false)
 }
 
+fn database_file_is_readable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(connection) => database_is_readable(&connection),
+        Err(_) => false,
+    }
+}
+
 fn restore_database_into(source_path: &Path, destination: &mut Connection) -> CommandResult<()> {
     let source = Connection::open_with_flags(source_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| format!("Could not open the backup: {error}"))?;
@@ -279,6 +312,55 @@ fn restore_database_into(source_path: &Path, destination: &mut Connection) -> Co
     backup
         .run_to_completion(BACKUP_PAGES_PER_STEP, BACKUP_STEP_PAUSE, None)
         .map_err(|error| format!("Could not restore the database: {error}"))?;
+    Ok(())
+}
+
+/// A damaged database cannot be a backup-API destination. Build a fresh file,
+/// then replace the damaged one. The damaged file is kept out of the backup
+/// list, so the app never offers it as a restore point.
+fn restore_to_new_file(
+    backup_path: &Path,
+    project_dir: &Path,
+    live_path: &Path,
+) -> CommandResult<()> {
+    let temp_path = project_dir.join(format!("grimoire.restore-{:020}.sqlite", timestamp_nanos()));
+    let _ = fs::remove_file(&temp_path);
+    let restore = (|| -> CommandResult<()> {
+        let mut destination = Connection::open(&temp_path)
+            .map_err(|error| format!("Could not create the restored database: {error}"))?;
+        restore_database_into(backup_path, &mut destination)?;
+        drop(destination);
+        verify_database_file(&temp_path)
+    })();
+    if let Err(error) = restore {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+
+    let had_live = live_path.exists();
+    let corrupt_path =
+        backups_dir(project_dir).join(format!("corrupt-{:020}.sqlite", timestamp_nanos()));
+    if had_live {
+        if let Err(error) = fs::create_dir_all(backups_dir(project_dir)) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(format!(
+                "Could not keep the damaged project database: {error}"
+            ));
+        }
+        if let Err(error) = fs::rename(live_path, &corrupt_path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(format!(
+                "Could not move the damaged project database: {error}"
+            ));
+        }
+    }
+    if let Err(error) = fs::rename(&temp_path, live_path) {
+        let _ = fs::remove_file(&temp_path);
+        if had_live {
+            let _ = fs::rename(&corrupt_path, live_path);
+        }
+        return Err(format!("Could not replace the project database: {error}"));
+    }
     Ok(())
 }
 
@@ -343,38 +425,36 @@ pub fn project_backup_restore(
     if !super::is_safe_project_db_path(&project_dir, &metadata.database_path) {
         return Err("Project database path traversal detected.".to_string());
     }
-    let mut live = Connection::open(&metadata.database_path)
-        .map_err(|error| format!("Could not open the project database: {error}"))?;
-
-    // The safety copy is the way back if the restore fails halfway. A corrupt
-    // live database cannot be copied; in that case the selected backup is the
-    // only recovery path, so continue without a safety copy.
-    let safety = match create_backup_from_connection(&live, &project_dir, "pre-restore") {
-        Ok(backup) => Some(backup),
-        Err(error) => {
-            if database_is_readable(&live) {
-                return Err(format!(
-                    "Could not copy the current project before the restore: {error}"
-                ));
-            }
-            None
-        }
-    };
-    if let Err(error) = restore_database_into(&backup_path, &mut live) {
-        let recovered = if let Some(safety) = safety.as_ref() {
+    let live_path = PathBuf::from(&metadata.database_path);
+    let safety = if database_file_is_readable(&live_path) {
+        let mut live = Connection::open(&live_path)
+            .map_err(|error| format!("Could not open the project database: {error}"))?;
+        // The safety copy is the way back if the restore fails halfway. Keep
+        // the selected source out of the retention cleanup during this copy.
+        let safety = create_backup_from_connection_inner(
+            &live,
+            &project_dir,
+            "pre-restore",
+            Some(file_name.as_str()),
+        )?;
+        if let Err(error) = restore_database_into(&backup_path, &mut live) {
             let safety_path = backups_dir(&project_dir).join(&safety.file_name);
-            restore_database_into(&safety_path, &mut live).is_ok()
-        } else {
-            false
-        };
-        let recovery = if recovered {
-            "The current project was put back."
-        } else {
-            "The current project may be incomplete. Use a backup file in the project folder to recover."
-        };
-        return Err(format!("Could not restore the backup. {recovery} {error}"));
-    }
-    drop(live);
+            let recovered = restore_database_into(&safety_path, &mut live).is_ok();
+            let recovery = if recovered {
+                "The current project was put back."
+            } else {
+                "The current project may be incomplete. Use a backup file in the project folder to recover."
+            };
+            return Err(format!("Could not restore the backup. {recovery} {error}"));
+        }
+        drop(live);
+        Some(safety)
+    } else {
+        // A missing or damaged file cannot hold a safety copy. Build the
+        // restored database beside it, then replace it in one step.
+        restore_to_new_file(&backup_path, &project_dir, &live_path)?;
+        None
+    };
 
     if let Err(error) = super::initialise_database(&metadata, false) {
         let safety_name = safety
@@ -456,6 +536,65 @@ mod tests {
 
         let restored = super::open_project_database(&project_path).unwrap();
         assert_eq!(wing_names(&restored), vec!["Original"]);
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn restore_keeps_the_selected_backup_when_the_folder_is_full() {
+        let (project_dir, _) = test_project();
+        let project_path = project_dir.to_string_lossy().to_string();
+        let connection = super::open_project_database(&project_path).unwrap();
+        insert_wing(&connection, "wing_original", "Original");
+
+        // This is the oldest backup, and the one the user chooses to restore.
+        let selected = create_backup_from_connection(&connection, &project_dir, "manual").unwrap();
+        for _ in 0..(MAX_BACKUPS - 1) {
+            create_backup_from_connection(&connection, &project_dir, "manual").unwrap();
+        }
+        assert_eq!(
+            backup_file_names(&backups_dir(&project_dir)).unwrap().len(),
+            MAX_BACKUPS
+        );
+
+        let response =
+            project_backup_restore(project_path.clone(), selected.file_name.clone()).unwrap();
+        assert!(response.safety_backup.is_some());
+        assert!(
+            backups_dir(&project_dir)
+                .join(&selected.file_name)
+                .is_file(),
+            "retention must not delete the backup being restored"
+        );
+
+        let restored = super::open_project_database(&project_path).unwrap();
+        assert_eq!(wing_names(&restored), vec!["Original"]);
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn restores_a_database_with_a_damaged_header() {
+        let (project_dir, metadata) = test_project();
+        let project_path = project_dir.to_string_lossy().to_string();
+        let backup = {
+            let connection = super::open_project_database(&project_path).unwrap();
+            insert_wing(&connection, "wing_original", "Original");
+            create_backup_from_connection(&connection, &project_dir, "manual").unwrap()
+        };
+
+        fs::write(&metadata.database_path, b"this is not a SQLite database").unwrap();
+        let response = project_backup_restore(project_path.clone(), backup.file_name).unwrap();
+        assert!(response.safety_backup.is_none());
+
+        let restored = super::open_project_database(&project_path).unwrap();
+        assert_eq!(wing_names(&restored), vec!["Original"]);
+        let kept_damaged = fs::read_dir(backups_dir(&project_dir))
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().starts_with("corrupt-"));
+        assert!(
+            kept_damaged,
+            "the damaged file is kept out of the backup list"
+        );
         let _ = fs::remove_dir_all(&project_dir);
     }
 
