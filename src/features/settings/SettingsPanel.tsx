@@ -11,7 +11,6 @@ interface SettingsPanelProps {
   onThemeChange: (theme: "dark" | "ivory") => void;
   projectName: string;
   projectPath: string;
-  onProjectNameChange: (name: string) => void;
   ollamaUrl: string;
   onOllamaUrlChange: (url: string) => void;
   activeProvider: AiProviderKind;
@@ -30,7 +29,6 @@ export function SettingsPanel({
   onThemeChange,
   projectName,
   projectPath,
-  onProjectNameChange,
   ollamaUrl,
   onOllamaUrlChange,
   activeProvider,
@@ -75,13 +73,11 @@ export function SettingsPanel({
 
         <div className="settings-section">
           <h3><Settings size={14} aria-hidden="true" /> Project</h3>
-          <label className="settings-label" htmlFor="settings-project-name">Project Name</label>
-          <input
-            id="settings-project-name"
-            className="compact-input"
-            value={projectName}
-            onChange={(e) => onProjectNameChange(e.target.value)}
-          />
+          {/* Read-only: this release has no rename command, so an editable
+              field only dropped each keystroke (issue #103). */}
+          <p className="settings-label">Project Name</p>
+          <p className="settings-value">{projectName}</p>
+          <p className="tool-hint">A project keeps the name you gave it when you created it.</p>
           <p className="tool-hint">{projectPath}</p>
         </div>
 

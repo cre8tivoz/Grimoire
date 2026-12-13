@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 export type SaveState = "idle" | "editing" | "saving" | "saved" | "failed" | "preview";
 export type AsyncState = "idle" | "working" | "success" | "failed";
 export type OnboardingStep = "welcome" | "vault" | "feed" | "engine" | "wards" | "canvas";
-export type ToolSectionId = "feed" | "retrieval" | "engine" | "cowriter" | "wards" | "about";
+export type ToolSectionId = "retrieval" | "engine" | "cowriter" | "wards" | "about";
 
 export interface OnboardingState {
   complete: boolean;

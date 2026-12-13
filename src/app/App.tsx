@@ -63,8 +63,6 @@ function fallbackDetail(item: VaultItemNode): VaultItemDetail {
   };
 }
 
-const IMPORT_WORD_LIMIT = 10_000;
-
 const VAULT_ITEM_TYPES = [
   "chapter", "scene", "character", "location", "lore",
   "timeline", "faction", "research", "note",
@@ -81,17 +79,6 @@ function askVaultItemType(askText: ReturnType<typeof usePromptDialog>["ask"]) {
     })),
     confirmLabel: "Create",
   });
-}
-
-function prepareImportContent(content: string) {
-  const wordCount = countWords(content);
-  if (wordCount <= IMPORT_WORD_LIMIT) return { content, wordCount, originalWordCount: wordCount, truncated: false };
-  let seenWords = 0, endIndex = content.length;
-  for (const match of content.matchAll(/\S+/g)) {
-    seenWords += 1;
-    if (seenWords === IMPORT_WORD_LIMIT) { endIndex = (match.index ?? 0) + match[0].length; break; }
-  }
-  return { content: content.slice(0, endIndex), wordCount: IMPORT_WORD_LIMIT, originalWordCount: wordCount, truncated: true };
 }
 
 // ── Main App ──
@@ -854,11 +841,6 @@ export function App() {
               activeProviderSettings={coWriter.activeProviderSettings}
               activeProviderIsCloud={coWriter.activeProviderIsCloud}
               openToolSectionSet={coWriter.openToolSectionSet}
-              importTitle={coWriter.importTitle}
-              importBody={coWriter.importBody}
-              importState={coWriter.importState}
-              importStatus={coWriter.importStatus}
-              importProgress={coWriter.importProgress}
               engineState={coWriter.engineState}
               engineStatus={coWriter.engineStatus}
               engineError={coWriter.engineError}
@@ -880,10 +862,6 @@ export function App() {
               wardStatus={coWriter.wardStatus}
               searchResults={coWriter.searchResults}
               onToggleToolSection={coWriter.onToggleToolSection}
-              onImportTitleChange={(v) => coWriter.setImportTitle(v)}
-              onImportBodyChange={(v) => coWriter.setImportBody(v)}
-              onPasteImport={(e) => { e.preventDefault(); showToast("Use the Co-Writer Vault chat instead of paste import."); }}
-              onFileImport={() => { showToast("Use the Co-Writer Vault chat to import files."); }}
               onRefreshEngine={coWriter.onRefreshEngine}
               onProviderTest={coWriter.onProviderTest}
               onProviderSelection={coWriter.onProviderSelection}
@@ -933,7 +911,6 @@ export function App() {
         onThemeChange={setTheme}
         projectName={project?.name ?? ""}
         projectPath={project?.projectPath ?? ""}
-        onProjectNameChange={() => {}}
         ollamaUrl={coWriter.baseUrlDraft ?? "http://127.0.0.1:11434"}
         onOllamaUrlChange={coWriter.setBaseUrlDraft}
         activeProvider={coWriter.activeProvider}

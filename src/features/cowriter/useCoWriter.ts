@@ -52,13 +52,6 @@ export function useCoWriter(
   const [wardState, setWardState] = useState<AsyncState>("idle");
   const [wardStatus, setWardStatus] = useState("");
 
-  // Feed state
-  const [importTitle, setImportTitle] = useState("");
-  const [importBody, setImportBody] = useState("");
-  const [importState, setImportState] = useState<AsyncState>("idle");
-  const [importStatus, setImportStatus] = useState("Paste text or choose .txt / .md files.");
-  const [importProgress, setImportProgress] = useState<string[]>([]);
-
   // UI state
   const [openToolSectionSet, setOpenToolSectionSet] = useState<Set<ToolSectionId>>(new Set(["cowriter"]));
   const [rightCollapsed, setRightCollapsed] = useState(false);
@@ -326,13 +319,11 @@ export function useCoWriter(
     retrievalResults, answerWardHits,
     // Wards
     wards, wardInput, wardSeverity, wardState, wardStatus,
-    // Feed
-    importTitle, importBody, importState, importStatus, importProgress,
     // UI
     openToolSectionSet, rightCollapsed, searchResults,
     // Setters
     setModelDraft, setApiKeyDraft, setBaseUrlDraft, setCowriterPrompt,
-    setWardInput, setWardSeverity, setImportTitle, setImportBody,
+    setWardInput, setWardSeverity,
     // Handlers
     onToggleToolSection: handleToggleToolSection,
     onRefreshEngine: handleRefreshEngine,

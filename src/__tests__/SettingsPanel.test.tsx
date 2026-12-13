@@ -20,7 +20,6 @@ const defaults = {
   onThemeChange: vi.fn(),
   projectName: "My Project",
   projectPath: "/Users/test/Documents/My Project.grimoire",
-  onProjectNameChange: vi.fn(),
   ollamaUrl: "http://127.0.0.1:11434",
   onOllamaUrlChange: vi.fn(),
   activeProvider: "ollama" as const,
@@ -44,10 +43,11 @@ describe("SettingsPanel", () => {
     expect(screen.getByText("Project Settings")).toBeInTheDocument();
   });
 
-  it("shows project name", () => {
+  it("shows the project name as read-only text", () => {
     render(<SettingsPanel {...defaults} />);
-    const input = screen.getByDisplayValue("My Project");
-    expect(input).toBeInTheDocument();
+    expect(screen.getByText("My Project")).toBeInTheDocument();
+    // No editable field: a rename command does not exist yet (issue #103).
+    expect(screen.queryByDisplayValue("My Project")).not.toBeInTheDocument();
   });
 
   it("shows project path", () => {
