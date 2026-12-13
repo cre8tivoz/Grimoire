@@ -7,10 +7,6 @@ import { ShieldCheck } from "lucide-react";
 import type { AiProviderKind } from "../../app/ai";
 import { providerLabels } from "../../app/ai";
 
-/** Copy for the rare case where the backend sends none, e.g. in a test mock. */
-const FALLBACK_CLOUD_DISCLOSURE_COPY =
-  "Cloud model disclosure\n\nGrimoire will send your prompt, relevant Vault excerpts, and active Canvas context to the selected provider. That provider's privacy policy, data processing terms, retention rules, and billing terms apply.\n\nDo not use a cloud provider for private, confidential, regulated, or sensitive manuscript material unless you are comfortable with that provider receiving it under its terms.";
-
 const FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
 
@@ -51,9 +47,17 @@ export function CloudDisclosureDialog({
     };
   }, []);
 
+  // While consent is recorded both buttons are disabled. Move focus to the
+  // panel so it does not fall back to the page behind the dialog.
+  useEffect(() => {
+    if (busy) panelRef.current?.focus();
+  }, [busy]);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        // This dialog sits above Settings. Keep one Escape from closing both.
+        event.stopPropagation();
         event.preventDefault();
         if (!busy) onCancel();
         return;
@@ -64,12 +68,16 @@ export function CloudDisclosureDialog({
       const panel = panelRef.current;
       if (!panel) return;
       const focusable = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));
-      if (focusable.length === 0) return;
+      if (focusable.length === 0) {
+        event.preventDefault();
+        panel.focus();
+        return;
+      }
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       const active = document.activeElement;
       if (event.shiftKey) {
-        if (active === first || !panel.contains(active)) {
+        if (active === first || active === panel || !panel.contains(active)) {
           event.preventDefault();
           last.focus();
         }
@@ -78,11 +86,16 @@ export function CloudDisclosureDialog({
         first.focus();
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    // Capture phase, so the stopPropagation above reaches the listeners of the
+    // dialogs behind this one.
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, [busy, onCancel]);
 
-  const paragraphs = disclosureParagraphs(copy.trim() ? copy : FALLBACK_CLOUD_DISCLOSURE_COPY);
+  // Never record consent for a disclosure the user cannot read: if the copy did
+  // not arrive, the accept button stays off.
+  const paragraphs = disclosureParagraphs(copy);
+  const hasDisclosure = paragraphs.length > 0;
 
   return (
     <div
@@ -94,19 +107,20 @@ export function CloudDisclosureDialog({
         if (event.target === event.currentTarget && !busy) onCancel();
       }}
     >
-      <section ref={panelRef} className="onboarding-panel disclosure-panel">
+      <section ref={panelRef} className="onboarding-panel disclosure-panel" tabIndex={-1}>
         <p className="eyebrow">Cloud model disclosure</p>
         <h2 id={titleId}>Send to {label}?</h2>
         <div className="disclosure-copy">
-          <p>Grimoire will send text to {label}. Read this before you accept:</p>
-          {paragraphs.map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+          {hasDisclosure
+            ? paragraphs.map((paragraph) => <p key={paragraph}>{paragraph}</p>)
+            : <p className="inline-error" role="alert">The disclosure text did not load. Close this dialog and try again.</p>}
         </div>
         {error ? <p className="inline-error" role="alert">{error}</p> : null}
         <div className="inline-actions">
           <button ref={cancelRef} className="button button-secondary" type="button" onClick={onCancel} disabled={busy}>
             Cancel
           </button>
-          <button className="button button-primary" type="button" onClick={onAccept} disabled={busy} aria-busy={busy}>
+          <button className="button button-primary" type="button" onClick={onAccept} disabled={busy || !hasDisclosure} aria-busy={busy}>
             <ShieldCheck size={16} aria-hidden="true" />
             {busy ? "Recording consent…" : `Send to ${label}`}
           </button>

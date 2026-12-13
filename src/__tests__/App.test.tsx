@@ -477,17 +477,17 @@ describe("App Header and Panel Accessibility", () => {
     await user.click(screen.getByRole("button", { name: /Load Demo/i }));
     await user.click(await screen.findByRole("button", { name: "Expand Engine section" }));
 
-    await user.click(screen.getByRole("radio", { name: "OpenAI" }));
+    await user.click(screen.getByRole("radio", { name: "OpenAI BYOK cloud" }));
 
     // The disclosure appears with the provider's name, and the old provider stays.
     const dialog = await screen.findByRole("dialog", { name: "Send to OpenAI?" });
     expect(dialog).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "Ollama" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "Ollama Local" })).toHaveAttribute("aria-checked", "true");
 
     await user.click(screen.getByRole("button", { name: "Cancel" }));
 
     expect(screen.queryByRole("dialog", { name: "Send to OpenAI?" })).not.toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "OpenAI" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("radio", { name: "OpenAI BYOK cloud" })).toHaveAttribute("aria-checked", "false");
     expect(mockInvoke).not.toHaveBeenCalledWith("ai_accept_cloud_disclosure", expect.anything());
     expect(mockInvoke).not.toHaveBeenCalledWith("ai_select_provider", expect.anything());
   });
@@ -498,7 +498,7 @@ describe("App Header and Panel Accessibility", () => {
     render(<App />);
     await user.click(screen.getByRole("button", { name: /Load Demo/i }));
     await user.click(await screen.findByRole("button", { name: "Expand Engine section" }));
-    await user.click(screen.getByRole("radio", { name: "OpenAI" }));
+    await user.click(screen.getByRole("radio", { name: "OpenAI BYOK cloud" }));
 
     expect(await screen.findByRole("dialog", { name: "Send to OpenAI?" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Send to OpenAI" }));
@@ -506,12 +506,12 @@ describe("App Header and Panel Accessibility", () => {
     await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("ai_accept_cloud_disclosure", {
       request: { projectPath: "/test/demo.grimoire", provider: "openAi" },
     }));
-    expect(mockInvoke).toHaveBeenCalledWith("ai_select_provider", {
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("ai_select_provider", {
       request: { projectPath: "/test/demo.grimoire", provider: "openAi" },
-    });
+    }));
     expect(screen.queryByRole("dialog", { name: "Send to OpenAI?" })).not.toBeInTheDocument();
     await waitFor(() =>
-      expect(screen.getByRole("radio", { name: "OpenAI" })).toHaveAttribute("aria-checked", "true"),
+      expect(screen.getByRole("radio", { name: "OpenAI BYOK cloud" })).toHaveAttribute("aria-checked", "true"),
     );
   });
 

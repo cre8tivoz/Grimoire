@@ -1,5 +1,5 @@
 // src/features/cowriter/useCoWriter.ts
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SearchChunkResult } from "../../app/vault";
 import type { AiProviderKind, AiProviderModelsResponse, AiProviderSettings } from "../../app/ai";
 import { cloudProvider, providerLabels } from "../../app/ai";
@@ -88,10 +88,17 @@ export function useCoWriter(
     refreshProviderSettings();
   }, [refreshProviderSettings]);
 
-  // A project switch drops a consent question that belongs to the old project.
+  // A project switch drops the consent question and the consent facts that
+  // belong to the old project. The old list must never make a new project look
+  // accepted while its settings are still loading. The generation number lets
+  // running calls drop their answers when the project changes under them.
+  const projectGenerationRef = useRef(0);
   useEffect(() => {
+    projectGenerationRef.current += 1;
     setPendingDisclosure(null);
     setDisclosureError(null);
+    setProviderSettingsList([]);
+    setCloudDisclosureCopy("");
   }, [projectPath]);
 
   // Load wards
@@ -160,15 +167,21 @@ export function useCoWriter(
   );
 
   const applyProviderSelection = useCallback(async (provider: AiProviderKind) => {
-    if (!canUseNative || !projectPath) return;
+    if (!canUseNative || !projectPath) return false;
+    const generation = projectGenerationRef.current;
     try {
       const response = await selectProvider(projectPath, provider);
+      // A project switch during the call wins: drop this project's answer.
+      if (projectGenerationRef.current !== generation) return false;
+      // Commit the provider and its settings together, only on success.
       setProviderSettingsList(response.providers);
       setActiveProvider(provider);
       setActiveProviderSettings(response.providers.find(p => p.provider === provider) ?? null);
       setEngineStatus(`Selected: ${providerLabels[provider]}`);
+      return true;
     } catch {
       setEngineStatus("Could not select provider.");
+      return false;
     }
   }, [canUseNative, projectPath]);
 
@@ -221,6 +234,7 @@ export function useCoWriter(
 
   const requestCowriterAnswer = useCallback(async (provider: AiProviderKind, model: string) => {
     if (!canUseNative || !projectPath) return;
+    const generation = projectGenerationRef.current;
     setCowriterState("working");
     setCowriterStatus("Searching Vault…");
     setCowriterError(null);
@@ -238,6 +252,8 @@ export function useCoWriter(
         canvasContext,
         5,
       );
+      // Never show project A's answer in project B's Canvas.
+      if (projectGenerationRef.current !== generation) return;
       setCowriterState("success");
       setCowriterStatus("Answer ready. Insert or discard.");
       setCowriterAnswer(response.text);
@@ -261,6 +277,7 @@ export function useCoWriter(
 
   const handleRunCowriter = useCallback(() => {
     if (!canUseNative || !projectPath) return;
+    if (cowriterState === "working") return;
     if (!cowriterPrompt.trim()) {
       setCowriterStatus("Enter a question first.");
       return;
@@ -276,24 +293,35 @@ export function useCoWriter(
       return;
     }
     void requestCowriterAnswer(activeProvider, selectedModel);
-  }, [canUseNative, projectPath, cowriterPrompt, selectedModel, activeProvider, isDisclosureAccepted, requestCowriterAnswer]);
+  }, [canUseNative, projectPath, cowriterState, cowriterPrompt, selectedModel, activeProvider, isDisclosureAccepted, requestCowriterAnswer]);
 
   const handleAcceptCloudDisclosure = useCallback(async () => {
     if (!pendingDisclosure || !canUseNative || !projectPath || disclosureBusy) return;
     const { provider, runAfter } = pendingDisclosure;
+    const generation = projectGenerationRef.current;
     setDisclosureBusy(true);
     setDisclosureError(null);
     try {
       const response = await acceptCloudDisclosure(projectPath, provider);
+      if (projectGenerationRef.current !== generation) return;
       setProviderSettingsList(response.providers);
       setCloudDisclosureCopy(response.cloudDisclosureCopy);
       const selected = response.providers.find(p => p.provider === provider) ?? null;
-      setActiveProviderSettings(selected);
       setPendingDisclosure(null);
-      await applyProviderSelection(provider);
-      if (runAfter) {
-        if (selected?.selectedModel) await requestCowriterAnswer(provider, selected.selectedModel);
-        else setCowriterStatus("Select a model first.");
+      // Keep Ask off while the provider choice is still being recorded.
+      if (runAfter) setCowriterState("working");
+      const selectedOk = await applyProviderSelection(provider);
+      if (projectGenerationRef.current !== generation) return;
+      if (!runAfter) return;
+      if (!selectedOk) {
+        setCowriterState("failed");
+        setCowriterStatus("Could not select provider.");
+        return;
+      }
+      if (selected?.selectedModel) await requestCowriterAnswer(provider, selected.selectedModel);
+      else {
+        setCowriterState("failed");
+        setCowriterStatus("Select a model first.");
       }
     } catch (err) {
       // Keep the dialog open: consent is not recorded, so nothing can be sent.
