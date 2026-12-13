@@ -7,7 +7,6 @@ const CREATE_LOCK_STALE_SECS: u64 = 60;
 const DEMO_MARKER_FILE: &str = ".grimoire-demo";
 const DEMO_PROJECT_NAME: &str = "Grimoire Demo";
 const DEMO_STAGING_PREFIX: &str = ".grimoire-demo-staging-";
-const DEMO_FAILED_PREFIX: &str = ".grimoire-demo-failed-";
 
 #[tauri::command]
 pub fn app_ping() -> &'static str {
@@ -268,6 +267,12 @@ fn open_or_create_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMe
 /// Open a finished demo. The marker must exist before the path is validated or
 /// a lock is written, so a foreign folder is never touched.
 fn open_existing_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMetadata> {
+    match fs::symlink_metadata(project_dir) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(not_demo_error(project_dir));
+        }
+        _ => {}
+    }
     if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
         return Err(not_demo_error(project_dir));
     }
@@ -276,6 +281,10 @@ fn open_existing_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMet
     // cannot initialise the same database at the same time.
     let lock_token = acquire_create_lock(&project_dir)?;
     let outcome = (|| {
+        // The path could have been replaced before this call took the claim.
+        if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
+            return Err(not_demo_error(&project_dir));
+        }
         let metadata = if super::has_project_metadata(&project_dir) {
             let metadata = super::read_metadata(&project_dir)?;
             if metadata.name != DEMO_PROJECT_NAME {
@@ -291,9 +300,9 @@ fn open_existing_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMet
     outcome
 }
 
-/// Build the demo in a staging folder, then publish it with an exclusive
-/// create. The final path is never replaced, and an existing unmarked folder is
-/// never reused.
+/// Build the whole demo in a staging folder, then rename it into place. A
+/// reader sees either no demo or a complete, marked demo; there is no partial
+/// final folder to clean up or take over.
 fn create_demo_atomically(project_dir: &std::path::Path) -> CommandResult<ProjectMetadata> {
     let parent = project_dir.parent().ok_or_else(|| {
         format!(
@@ -318,128 +327,68 @@ fn create_demo_atomically(project_dir: &std::path::Path) -> CommandResult<Projec
         )
     })?;
 
-    let outcome = build_staged_demo(&staging_dir)
-        .and_then(|()| publish_staged_demo(&staging_dir, project_dir));
-    // The staging folder is ours, on both the success and the failure path.
+    let outcome = build_staged_demo(&staging_dir, project_dir).and_then(|()| {
+        // Never replace an existing entry, including an empty folder another
+        // creator made. If it appeared during the build, let the ownership
+        // checks decide what it is.
+        if fs::symlink_metadata(project_dir).is_ok() {
+            return open_existing_demo(project_dir);
+        }
+        match fs::rename(&staging_dir, project_dir) {
+            Ok(()) => open_existing_demo(project_dir),
+            Err(error) => {
+                if fs::symlink_metadata(project_dir).is_ok() {
+                    open_existing_demo(project_dir)
+                } else {
+                    Err(format!(
+                        "Could not create the demo folder at {}: {error}",
+                        project_dir.display()
+                    ))
+                }
+            }
+        }
+    });
+    // The staging folder is ours; it is gone after a successful rename.
     let _ = fs::remove_dir_all(&staging_dir);
     outcome
 }
 
-fn folder_has_only_lock(project_dir: &std::path::Path) -> bool {
-    fs::read_dir(project_dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .all(|entry| entry.file_name().to_str() == Some(CREATE_LOCK_FILE))
-        })
-        .unwrap_or(false)
-}
-
-fn build_staged_demo(staging_dir: &std::path::Path) -> CommandResult<()> {
+/// Point the staged metadata at the final folder before it moves there.
+fn build_staged_demo(
+    staging_dir: &std::path::Path,
+    project_dir: &std::path::Path,
+) -> CommandResult<()> {
     write_demo_marker(staging_dir)?;
     let metadata = super::load_or_create_metadata(staging_dir, DEMO_PROJECT_NAME)?;
-    super::initialise_database(&metadata, true).map(|_| ())
-}
-
-/// Reserve the final folder with an exclusive create, then move the staged
-/// files in under the creation lock. A reader sees either a marked, locked
-/// folder (busy) or a complete demo. The final folder is never replaced.
-fn publish_staged_demo(
-    staging_dir: &std::path::Path,
-    project_dir: &std::path::Path,
-) -> CommandResult<ProjectMetadata> {
-    match fs::create_dir(project_dir) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            // Another writer made the path first. Run the full ownership checks
-            // instead of trusting this path, including the symlink check.
-            return open_or_create_demo(project_dir);
-        }
-        Err(error) => {
-            return Err(format!(
-                "Could not create the demo folder at {}: {error}",
-                project_dir.display()
-            ));
-        }
-    }
-    publish_reserved_folder(staging_dir, project_dir)
-}
-
-/// Fill a folder this call has just created. The claim is taken before any
-/// write, and a folder another creator filled in the gap is left untouched.
-fn publish_reserved_folder(
-    staging_dir: &std::path::Path,
-    project_dir: &std::path::Path,
-) -> CommandResult<ProjectMetadata> {
-    // If the claim is already held, another creator owns this folder. Leave it
-    // alone; this call has nothing to clean up.
-    let lock_token = acquire_create_lock(project_dir)?;
-    // The folder was empty when we reserved it. If an ordinary creator finished
-    // in the gap, it owns the folder: never mark or overwrite it.
-    if super::has_project_metadata(project_dir) || !folder_has_only_lock(project_dir) {
-        release_create_lock(project_dir, &lock_token);
-        return Err(existing_project_error(project_dir));
-    }
-    let result = (|| {
-            // Mark the reserved folder at once, so another Load Demo sees a
-            // busy demo instead of an unmarked folder while the files move.
-            write_demo_marker(project_dir)?;
-            let entries = fs::read_dir(staging_dir).map_err(|error| {
-                format!(
-                    "Could not finish the demo folder at {}: {error}",
-                    project_dir.display()
-                )
-            })?;
-            for entry in entries {
-                let entry = entry.map_err(|error| {
-                    format!(
-                        "Could not finish the demo folder at {}: {error}",
-                        project_dir.display()
-                    )
-                })?;
-                // The marker is already in place; keep the one we just wrote.
-                if entry.file_name().to_str() == Some(DEMO_MARKER_FILE) {
-                    continue;
-                }
-                fs::rename(entry.path(), project_dir.join(entry.file_name())).map_err(
-                    |error| {
-                        format!(
-                            "Could not finish the demo folder at {}: {error}",
-                            project_dir.display()
-                        )
-                    },
-                )?;
-            }
-            // The staged metadata named the staging folder. Re-anchor it to the
-            // final path and save it atomically.
-            let metadata = super::read_metadata(project_dir)?;
-            super::write_metadata(&metadata)?;
-            super::initialise_database(&metadata, false)
-    })();
-    if result.is_err() {
-        // This call created the folder and holds its claim, so it is ours to
-        // remove. Move it off the demo path first, so no reader can acquire a
-        // claim inside a folder that is about to disappear.
-        if let Some(parent) = project_dir.parent() {
-            let failed_dir = parent.join(format!(
-                "{DEMO_FAILED_PREFIX}{}",
-                crate::helpers::timestamp_nanos()
-            ));
-            if fs::rename(project_dir, &failed_dir).is_ok() {
-                let _ = fs::remove_dir_all(&failed_dir);
-            }
-        }
-    }
-    release_create_lock(project_dir, &lock_token);
-    result
+    super::initialise_database(&metadata, true)?;
+    let mut metadata = super::read_metadata(staging_dir)?;
+    metadata.project_path = project_dir.to_string_lossy().to_string();
+    metadata.database_path = project_dir
+        .join(super::DATABASE_FILE)
+        .to_string_lossy()
+        .to_string();
+    super::write_metadata_at(staging_dir, &metadata)
 }
 
 #[tauri::command]
 pub fn project_open(project_path: String) -> CommandResult<ProjectMetadata> {
     let project_dir = super::validate_project_dir(PathBuf::from(project_path))?;
     let metadata = super::read_metadata(&project_dir)?;
-    let metadata = super::initialise_database(&metadata, false)?;
-    Ok(metadata)
+    // Only a marked demo can be mid-seed. Ordinary projects keep their current
+    // behaviour and never write a claim file.
+    if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
+        return super::initialise_database(&metadata, false);
+    }
+    let lock_token = acquire_create_lock(&project_dir)?;
+    let outcome = (|| {
+        if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
+            return Err(not_demo_error(&project_dir));
+        }
+        let metadata = super::read_metadata(&project_dir)?;
+        super::initialise_database(&metadata, false)
+    })();
+    release_create_lock(&project_dir, &lock_token);
+    outcome
 }
 
 #[tauri::command]
@@ -549,12 +498,9 @@ mod tests {
     }
 
     #[test]
-    fn demo_publish_refuses_a_folder_that_became_a_project() {
-        let parent = demo_test_dir("publish_race");
-        let project_dir = parent.join("Grimoire Demo.grimoire");
-        let staging_dir = parent.join("staging.grimoire");
+    fn demo_create_leaves_an_existing_project_alone() {
+        let project_dir = demo_test_dir("existing_project");
         fs::create_dir_all(&project_dir).unwrap();
-        fs::create_dir_all(&staging_dir).unwrap();
         let metadata = ProjectMetadata {
             name: DEMO_PROJECT_NAME.to_string(),
             app_version: "1.0.0".to_string(),
@@ -569,12 +515,38 @@ mod tests {
         };
         super::super::write_metadata(&metadata).unwrap();
 
-        let err = publish_reserved_folder(&staging_dir, &project_dir).unwrap_err();
-        assert!(err.contains("already exists"));
+        let err = create_demo_atomically(&project_dir).unwrap_err();
+        assert!(err.contains("not the Grimoire Demo"));
         assert!(project_dir.join("metadata.json").is_file());
         assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
 
-        let _ = fs::remove_dir_all(&parent);
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn project_open_reports_a_live_demo_publish_as_busy() {
+        let project_dir = demo_test_dir("open_locked");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::write(project_dir.join(DEMO_MARKER_FILE), "demo").unwrap();
+        let metadata = ProjectMetadata {
+            name: DEMO_PROJECT_NAME.to_string(),
+            app_version: "1.0.0".to_string(),
+            schema_version: 1,
+            project_path: project_dir.to_string_lossy().to_string(),
+            database_path: project_dir
+                .join("grimoire.sqlite")
+                .to_string_lossy()
+                .to_string(),
+            created_at: "1".to_string(),
+            updated_at: "1".to_string(),
+        };
+        super::super::write_metadata(&metadata).unwrap();
+        fs::write(project_dir.join(CREATE_LOCK_FILE), "other").unwrap();
+
+        let err = project_open(project_dir.to_string_lossy().to_string()).unwrap_err();
+        assert!(err.contains("already in progress"));
+
+        let _ = fs::remove_dir_all(&project_dir);
     }
 
     #[test]

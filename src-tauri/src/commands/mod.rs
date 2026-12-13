@@ -172,7 +172,12 @@ pub fn read_metadata(project_dir: &Path) -> CommandResult<ProjectMetadata> {
 }
 
 pub fn write_metadata(metadata: &ProjectMetadata) -> CommandResult<()> {
-    let project_dir = PathBuf::from(&metadata.project_path);
+    write_metadata_at(Path::new(&metadata.project_path), metadata)
+}
+
+/// Write metadata into `project_dir`, even when `metadata.project_path` names
+/// the final folder before a staged publish renames it into place.
+pub fn write_metadata_at(project_dir: &Path, metadata: &ProjectMetadata) -> CommandResult<()> {
     let metadata_path = project_dir.join(METADATA_FILE);
     let raw = serde_json::to_string_pretty(metadata)
         .map_err(|error| format!("Could not serialize project metadata: {error}"))?;
