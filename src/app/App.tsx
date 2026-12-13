@@ -423,8 +423,9 @@ export function App() {
     // and it must not be given the same edit twice.
     if (runningItemsRef.current.has(key)) return;
     // An archive owns this item's text, so text equal to the stored copy is the
-    // text the archive flush already wrote. Recording it again would retry a
-    // write to an archived row and hold the window open (#118).
+    // text the archive flush already wrote. A second copy would be rejected by
+    // the archived row and hold the window open (#118). An edit that differs is
+    // still recorded: it must not be lost if the archive has not finished.
     if (!dirty && archivingIdsRef.current.has(activeItem.id)) return;
     // A write for this item is queued behind another item. Text that matches the
     // last saved value is still a correction while that write waits: it must
@@ -601,11 +602,6 @@ export function App() {
       // Write the item before it is archived away.
       await flushAutosave();
       const tree = await archiveVaultItem(project.projectPath, itemId);
-      // The row is archived, so no write can land in it now. Drop what the
-      // archive flush left, so it cannot block the next close.
-      const key = pendingSaveKey(itemId, project.projectPath);
-      pendingSavesRef.current.delete(key);
-      dirtyItemsRef.current.delete(key);
       setVaultTree(tree);
       if (activeItem?.id === itemId) {
         const items = flattenVaultItems(tree);
