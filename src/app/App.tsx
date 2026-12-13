@@ -484,7 +484,9 @@ export function App() {
           return;
         }
         try {
-          await appWindow.destroy();
+          // A Rust command, not the webview: the window-destroy permission is
+          // not granted to the page (#120).
+          await invoke("app_exit");
         } catch (error) {
           // The edit is safe. The window stays open so the writer can close it again.
           console.error("[Grimoire] window close failed:", error);

@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Default permissions for the Grimoire main window.",
   "windows": ["main"],
-  "permissions": ["core:default", "core:window:allow-destroy", "opener:default", "dialog:default"]
+  "permissions": ["core:default", "opener:default", "dialog:default"]
 }

@@ -9,7 +9,6 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 // The close handler is captured so a test can fire a window close request.
 const windowMock = vi.hoisted(() => ({
-  destroy: vi.fn(() => Promise.resolve()),
   unlisten: vi.fn(),
   handlers: [] as Array<(event: { preventDefault: () => void }) => Promise<void>>,
 }));
@@ -19,7 +18,6 @@ vi.mock("@tauri-apps/api/window", () => ({
       windowMock.handlers.push(handler);
       return windowMock.unlisten;
     },
-    destroy: windowMock.destroy,
   }),
 }));
 
@@ -730,7 +728,8 @@ describe("App Header and Panel Accessibility", () => {
     expect(preventDefault).toHaveBeenCalled();
     const call = mockInvoke.mock.calls.find(([cmd]) => cmd === "db_update_item");
     expect(call?.[1]).toMatchObject({ request: { itemId: "item-1", content: "One more sentence" } });
-    expect(windowMock.destroy).toHaveBeenCalled();
+    // The close goes through a Rust command, not a webview window destroy.
+    expect(mockInvoke).toHaveBeenCalledWith("app_exit");
   });
 
   it("keeps the window open when the last edit fails to save", async () => {
@@ -751,7 +750,7 @@ describe("App Header and Panel Accessibility", () => {
       await windowMock.handlers.at(-1)!({ preventDefault: vi.fn() });
     });
 
-    expect(windowMock.destroy).not.toHaveBeenCalled();
+    expect(mockInvoke).not.toHaveBeenCalledWith("app_exit");
     expect(screen.getByText(/Could not write the item/)).toBeInTheDocument();
     expect(screen.getByLabelText("Editor")).toHaveValue("Text that cannot be saved");
   });
