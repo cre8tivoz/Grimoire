@@ -1,5 +1,5 @@
 use crate::helpers::{timestamp, timestamp_nanos};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
 use crate::errors::CommandResult;
 
@@ -204,16 +204,29 @@ CREATE INDEX IF NOT EXISTS idx_candidates_target ON story_candidates(target_kind
 "#;
 
 pub fn seed_vault_demo_data(connection: &Connection) -> CommandResult<()> {
-    let now = timestamp();
+    // A second seed waits for the first one instead of failing on a busy
+    // database. The wait covers the write lock taken below.
+    connection
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(|error| format!("Could not prepare the demo seed: {error}"))?;
 
-    // Check if data already exists
-    let count: i64 = connection
+    // Start with the write lock, before the count. A deferred transaction
+    // reads first, so two callers could both see an empty vault and both
+    // insert a full hierarchy (#107). With BEGIN IMMEDIATE the second caller
+    // waits, then reads the rows the first one committed.
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
+        .map_err(|error| format!("Could not start the demo seed: {error}"))?;
+
+    // Check if data already exists. The count now runs under the write lock.
+    let count: i64 = transaction
         .query_row("SELECT COUNT(*) FROM wings", [], |row| row.get(0))
         .unwrap_or(0);
     if count > 0 {
+        // Nothing to write. Dropping the transaction rolls it back.
         return Ok(());
     }
 
+    let now = timestamp();
     let wing_id = format!("wing_{}", timestamp_nanos());
     let hall_id = format!("hall_{}", timestamp_nanos());
     let room_id = format!("room_{}", timestamp_nanos());
@@ -222,9 +235,6 @@ pub fn seed_vault_demo_data(connection: &Connection) -> CommandResult<()> {
 
     // One transaction keeps the seed all-or-nothing. An interrupted run must
     // not leave a lone wing that the next attempt would treat as complete.
-    let transaction = connection
-        .unchecked_transaction()
-        .map_err(|error| format!("Could not start the demo seed: {error}"))?;
     transaction
         .execute_batch(&format!(
             r#"
@@ -628,7 +638,50 @@ mod tests {
         let wing_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM wings", [], |row| row.get(0))
             .unwrap();
-        assert!(wing_count > 0);
+        assert_eq!(wing_count, 1, "a second seed must not add another wing");
+    }
+
+    #[test]
+    fn seed_vault_demo_data_runs_once_for_two_connections() {
+        // Two Load Demo calls can reach an empty demo vault at once (#107).
+        // Both must succeed and leave exactly one demo hierarchy.
+        let db_path = std::env::temp_dir().join(format!(
+            "grimoire_demo_seed_race_{}.sqlite",
+            timestamp_nanos()
+        ));
+        let setup = Connection::open(&db_path).unwrap();
+        setup.execute_batch(INITIAL_SCHEMA).unwrap();
+        drop(setup);
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let path = db_path.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    let conn = Connection::open(&path).unwrap();
+                    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+                    barrier.wait();
+                    seed_vault_demo_data(&conn)
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap().unwrap();
+        }
+
+        let conn = Connection::open(&db_path).unwrap();
+        for table in ["wings", "halls", "rooms", "drawers", "items"] {
+            let count: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 1, "two seeds made {count} {table} rows");
+        }
+
+        drop(conn);
+        let _ = std::fs::remove_file(&db_path);
     }
 
     #[test]

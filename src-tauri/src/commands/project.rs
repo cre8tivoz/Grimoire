@@ -380,31 +380,166 @@ fn create_demo_atomically(project_dir: &std::path::Path) -> CommandResult<Projec
 
     let outcome = (|| {
         let metadata = build_staged_demo(&staging_dir, project_dir)?;
-        // Never replace an existing entry, including an empty folder another
-        // creator made. If it appeared during the build, let the ownership
-        // checks decide what it is. On Unix an empty destination can still be
-        // replaced in the instant after this check; such a folder holds no
-        // project data, and every non-empty collision is refused.
-        if fs::symlink_metadata(project_dir).is_ok() {
-            return open_existing_demo(project_dir);
-        }
-        match fs::rename(&staging_dir, project_dir) {
-            Ok(()) => Ok(metadata),
-            Err(error) => {
-                if fs::symlink_metadata(project_dir).is_ok() {
-                    open_existing_demo(project_dir)
-                } else {
-                    Err(format!(
-                        "Could not create the demo folder at {}: {error}",
-                        project_dir.display()
-                    ))
-                }
-            }
+        match publish_demo_dir(&staging_dir, project_dir)? {
+            DemoPublish::Published => Ok(metadata),
+            // An entry appeared at the final path. The ownership checks decide
+            // what it is: a demo that finished first is opened, and anything
+            // else is refused. Nothing is replaced.
+            DemoPublish::Occupied => open_existing_demo(project_dir),
         }
     })();
     // The staging folder is ours; it is gone after a successful rename.
     let _ = fs::remove_dir_all(&staging_dir);
     outcome
+}
+
+/// Result of moving a finished demo into its final name.
+enum DemoPublish {
+    Published,
+    Occupied,
+}
+
+/// Move the staging folder to the final path in one step that never replaces
+/// an entry that is already there (#109). The final path stays absent until
+/// the demo is complete, so an interrupted publish leaves nothing behind.
+fn publish_demo_dir(
+    staging_dir: &std::path::Path,
+    project_dir: &std::path::Path,
+) -> CommandResult<DemoPublish> {
+    match rename_no_replace(staging_dir, project_dir) {
+        Ok(Some(())) => Ok(DemoPublish::Published),
+        Ok(None) => {
+            // Only a kernel or filesystem without a no-replace move gets here.
+            // Keep the sequence used before #109: check, then rename. A folder
+            // created in the instant after this read could still be replaced.
+            // That folder is empty, holds no project data, and every non-empty
+            // collision is refused; this is the window named in #109. Linux
+            // 3.15 and later, current macOS and Windows never take this path.
+            if fs::symlink_metadata(project_dir).is_ok() {
+                return Ok(DemoPublish::Occupied);
+            }
+            fs::rename(staging_dir, project_dir)
+                .map(|()| DemoPublish::Published)
+                .map_err(|error| {
+                    format!(
+                        "Could not create the demo folder at {}: {error}",
+                        project_dir.display()
+                    )
+                })
+        }
+        Err(error) => {
+            // An entry at the final path is not ours. The ownership checks
+            // decide what it is, and nothing is replaced.
+            if fs::symlink_metadata(project_dir).is_ok() {
+                return Ok(DemoPublish::Occupied);
+            }
+            Err(format!(
+                "Could not create the demo folder at {}: {error}",
+                project_dir.display()
+            ))
+        }
+    }
+}
+
+/// Rename a folder so that an existing entry at the destination is refused.
+///
+/// `Ok(None)` means the platform cannot do the move in one step.
+#[cfg(target_os = "linux")]
+fn rename_no_replace(
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> std::io::Result<Option<()>> {
+    use std::os::unix::ffi::OsStrExt;
+    let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    // SAFETY: both pointers come from live CString values that outlive the
+    // call, and the kernel only reads them.
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from_c.as_ptr(),
+            libc::AT_FDCWD,
+            to_c.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        return Ok(Some(()));
+    }
+    let error = std::io::Error::last_os_error();
+    // An old kernel or a filesystem without the flag cannot do the move.
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::ENOSYS) | Some(libc::EINVAL)
+    ) {
+        return Ok(None);
+    }
+    Err(error)
+}
+
+/// Rename a folder so that an existing entry at the destination is refused.
+///
+/// `Ok(None)` means the platform cannot do the move in one step.
+#[cfg(target_os = "macos")]
+fn rename_no_replace(
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> std::io::Result<Option<()>> {
+    use std::os::unix::ffi::OsStrExt;
+    let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    // SAFETY: both pointers come from live CString values that outlive the
+    // call, and the kernel only reads them.
+    let result = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        return Ok(Some(()));
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::EINVAL) {
+        return Ok(None);
+    }
+    Err(error)
+}
+
+/// Rename a folder so that an existing entry at the destination is refused.
+///
+/// `Ok(None)` means the platform cannot do the move in one step.
+#[cfg(windows)]
+fn rename_no_replace(
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> std::io::Result<Option<()>> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let from_wide: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to_wide: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+    // No MOVEFILE_REPLACE_EXISTING. A destination that exists, even as an
+    // empty folder, makes the call fail. std::fs::rename cannot be used here:
+    // on Windows 10 1607 and later it replaces an empty folder (review of
+    // #132).
+    // SAFETY: both buffers are NUL-terminated and outlive the call.
+    let result = unsafe { MoveFileExW(from_wide.as_ptr(), to_wide.as_ptr(), 0) };
+    if result != 0 {
+        Ok(Some(()))
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Rename a folder so that an existing entry at the destination is refused.
+///
+/// `Ok(None)` means the platform cannot do the move in one step.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn rename_no_replace(
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> std::io::Result<Option<()>> {
+    let _ = (from, to);
+    Ok(None)
 }
 
 /// Point the staged metadata at the final folder before it moves there.
@@ -636,6 +771,90 @@ mod tests {
             "grimoire_demo_{label}_test_{}.grimoire",
             crate::helpers::timestamp_nanos()
         ))
+    }
+
+    fn demo_staging_dir(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "{DEMO_STAGING_PREFIX}{label}_{}",
+            crate::helpers::timestamp_nanos()
+        ))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn demo_rename_refuses_an_empty_folder_in_one_step() {
+        let project_dir = demo_test_dir("rename_no_replace");
+        fs::create_dir_all(&project_dir).unwrap();
+        let staging_dir = demo_staging_dir("rename_no_replace");
+        fs::create_dir_all(&staging_dir).unwrap();
+
+        let error = rename_no_replace(&staging_dir, &project_dir).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(folder_is_empty(&project_dir));
+        assert!(staging_dir.is_dir());
+
+        // With the path free, the same call moves the folder.
+        fs::remove_dir(&project_dir).unwrap();
+        assert!(rename_no_replace(&staging_dir, &project_dir)
+            .unwrap()
+            .is_some());
+        assert!(project_dir.is_dir());
+        assert!(!staging_dir.exists());
+
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn demo_publish_moves_a_fresh_staging_folder() {
+        let project_dir = demo_test_dir("publish_fresh");
+        let staging_dir = demo_staging_dir("publish_fresh");
+        fs::create_dir_all(&staging_dir).unwrap();
+        fs::write(staging_dir.join(DEMO_MARKER_FILE), "demo").unwrap();
+
+        let outcome = publish_demo_dir(&staging_dir, &project_dir).unwrap();
+        assert!(matches!(outcome, DemoPublish::Published));
+        assert!(project_dir.join(DEMO_MARKER_FILE).is_file());
+        assert!(!staging_dir.exists());
+
+        let _ = fs::remove_dir_all(&project_dir);
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+
+    #[test]
+    fn demo_publish_keeps_a_populated_folder() {
+        let project_dir = demo_test_dir("publish_populated");
+        let staging_dir = demo_staging_dir("publish_populated");
+        fs::create_dir_all(&staging_dir).unwrap();
+        fs::write(staging_dir.join(DEMO_MARKER_FILE), "demo").unwrap();
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::write(project_dir.join("notes.txt"), "user notes").unwrap();
+
+        let outcome = publish_demo_dir(&staging_dir, &project_dir).unwrap();
+        assert!(matches!(outcome, DemoPublish::Occupied));
+        assert!(project_dir.join("notes.txt").is_file());
+        assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
+
+        let _ = fs::remove_dir_all(&project_dir);
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+
+    #[test]
+    fn demo_publish_keeps_an_empty_folder() {
+        // Unix rename replaces an empty directory, so the publish must use a
+        // move that refuses a folder that is already there (#109).
+        let project_dir = demo_test_dir("publish_empty");
+        let staging_dir = demo_staging_dir("publish_empty");
+        fs::create_dir_all(&staging_dir).unwrap();
+        fs::write(staging_dir.join(DEMO_MARKER_FILE), "demo").unwrap();
+        fs::create_dir_all(&project_dir).unwrap();
+
+        let outcome = publish_demo_dir(&staging_dir, &project_dir).unwrap();
+        assert!(matches!(outcome, DemoPublish::Occupied));
+        assert!(folder_is_empty(&project_dir));
+        assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
+
+        let _ = fs::remove_dir_all(&project_dir);
+        let _ = fs::remove_dir_all(&staging_dir);
     }
 
     #[test]
