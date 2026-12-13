@@ -675,9 +675,12 @@ describe("App Header and Panel Accessibility", () => {
     expect(archived).toEqual([]);
     await waitFor(() => expect(screen.getByLabelText("Editor")).toBeEnabled());
 
-    // The next flush writes the kept edit to the live item.
+    // The next flush writes the kept edit to the live item. Count first: the
+    // failed attempt already recorded its own request.
+    const attempts = updates.length;
     await user.click(screen.getByTitle("Chapter 2"));
-    await waitFor(() => expect(updates.at(-1)).toEqual({ itemId: "item-1", content: "First edit" }));
+    await waitFor(() => expect(updates.length).toBeGreaterThan(attempts));
+    expect(updates.at(-1)).toEqual({ itemId: "item-1", content: "First edit" });
     expect(archived).toEqual([]);
   });
 
