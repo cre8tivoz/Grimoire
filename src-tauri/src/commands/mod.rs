@@ -7,6 +7,7 @@ pub mod project;
 pub mod schema;
 pub mod search;
 pub mod storyplan;
+pub mod updates;
 pub mod vault;
 pub mod wards;
 
@@ -20,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const DATABASE_FILE: &str = "grimoire.sqlite";
 const METADATA_FILE: &str = "metadata.json";
 
