@@ -32,7 +32,7 @@ type SaveState = "idle" | "editing" | "saving" | "saved" | "failed" | "preview";
 type AppView = "picker" | "workspace";
 type LeftTab = "vault" | "plan";
 /** An edit that is not written to the database yet. */
-type PendingSave = { itemId: string; projectPath: string; title: string; content: string };
+type PendingSave = { itemId: string; projectPath: string; title: string; content: string; seq: number };
 
 /** Wait after the last keystroke before the autosave write. */
 const AUTOSAVE_DELAY_MS = 850;
@@ -118,12 +118,23 @@ export function App() {
   const editorValuesRef = useRef({ title: "", content: "" });
   /** Edits that are not written yet, one per item. Every flush point writes them. */
   const pendingSavesRef = useRef(new Map<string, PendingSave>());
+  /** Items with an edit that is not confirmed saved: pending, queued or running. */
+  const dirtyItemsRef = useRef(new Set<string>());
+  /** Newest edit number per item. An old failed write must not replay over it. */
+  const latestEditRef = useRef(new Map<string, number>());
+  const nextEditRef = useRef(0);
+  /** Items whose write is running now. */
+  const runningItemsRef = useRef(new Set<string>());
   /** Writes run one at a time, in order. */
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   /** Number of writes that are not finished yet. */
   const writesInFlightRef = useRef(0);
+  /** Set when a write fails, so a close does not go ahead. */
+  const writesFailedRef = useRef(false);
   /** Counts finished writes, so autosave resumes after another item's write. */
   const [saveEpoch, setSaveEpoch] = useState(0);
+  /** The item whose archive is running. Its editor takes no new edits. */
+  const [archivingItemId, setArchivingItemId] = useState<string | null>(null);
 
   // Search
   const [searchQuery, setSearchQuery] = useState("");
@@ -174,18 +185,41 @@ export function App() {
 
   // ── Saving ──
   // Autosave waits, so a switch or a close can arrive while an edit is still
-  // only in memory. pendingSaveRef holds that edit, and every flush point runs
-  // it before it moves on.
+  // only in memory. pendingSavesRef holds those edits, one per item, and every
+  // flush point writes them before it moves on.
+
+  /** Holds a new edit. A newer edit always wins over an older one. */
+  const recordEdit = (edit: Omit<PendingSave, "seq">) => {
+    const key = pendingSaveKey(edit.itemId, edit.projectPath);
+    const seq = nextEditRef.current + 1;
+    nextEditRef.current = seq;
+    latestEditRef.current.set(key, seq);
+    pendingSavesRef.current.set(key, { ...edit, seq });
+    dirtyItemsRef.current.add(key);
+  };
+
+  /** Drops an edit that is on disk, unless a newer edit replaced it. */
+  const retireEdit = (pending: PendingSave) => {
+    const key = pendingSaveKey(pending.itemId, pending.projectPath);
+    if (latestEditRef.current.get(key) !== pending.seq) return false;
+    dirtyItemsRef.current.delete(key);
+    pendingSavesRef.current.delete(key);
+    return true;
+  };
+
   const writePendingSave = useCallback(async (pending: PendingSave) => {
+    const key = pendingSaveKey(pending.itemId, pending.projectPath);
     // The editor can move to another item or project while the write runs. The
     // write still belongs to the old one, but "Saving…", "Saved" and the tree
     // now belong to the new one, so leave them alone.
     const stillInEditor = () =>
       editorItemIdRef.current === pending.itemId && activeProjectPathRef.current === pending.projectPath;
     writesInFlightRef.current += 1;
+    runningItemsRef.current.add(key);
     if (stillInEditor()) setSaveState("saving");
     try {
       await updateVaultItem(pending.projectPath, pending.itemId, pending.title, pending.content);
+      retireEdit(pending);
       if (!stillInEditor()) return;
       // Keep what the editor held, not the stored copy: the backend trims and
       // normalizes text, and comparing against that would look like a new edit.
@@ -197,9 +231,12 @@ export function App() {
       );
       await refreshTree();
     } catch (error) {
-      // Keep the edit so the next flush point can try it again. It is kept even
-      // when the editor moved on, so a failed write is never thrown away.
-      pendingSavesRef.current.set(pendingSaveKey(pending.itemId, pending.projectPath), pending);
+      // Keep this edit for the next flush, but never replay it over a newer one.
+      if (latestEditRef.current.get(key) === pending.seq) {
+        pendingSavesRef.current.set(key, pending);
+        dirtyItemsRef.current.add(key);
+      }
+      writesFailedRef.current = true;
       if (stillInEditor()) {
         setSaveError(describeError(error));
         setSaveState("failed");
@@ -208,6 +245,7 @@ export function App() {
       }
       throw error;
     } finally {
+      runningItemsRef.current.delete(key);
       writesInFlightRef.current -= 1;
       setSaveEpoch((value) => value + 1);
     }
@@ -236,6 +274,10 @@ export function App() {
     saveChainRef.current = next.catch(() => {});
     return next;
   }, [writeAllPending]);
+
+  /** The newest flush function, for the close listener that registers once. */
+  const flushRef = useRef(flushAutosave);
+  useEffect(() => { flushRef.current = flushAutosave; }, [flushAutosave]);
 
   /** Switch the editor to another item, after the pending edit is claimed. */
   const selectItem = useCallback((itemId: string) => {
@@ -292,7 +334,7 @@ export function App() {
       // same item now would replace it with the older stored copy.
       if (
         currentProject &&
-        pendingSavesRef.current.has(pendingSaveKey(activeItem.id, currentProject.projectPath))
+        dirtyItemsRef.current.has(pendingSaveKey(activeItem.id, currentProject.projectPath))
       ) return;
       try {
         const item = currentProject && tauriState === "awake"
@@ -333,12 +375,16 @@ export function App() {
       lastSaved.content === editorContent
     );
     const key = pendingSaveKey(activeItem.id, project.projectPath);
+    // A write for this item is running. It re-runs this effect when it lands,
+    // and it must not be given the same edit twice.
+    if (runningItemsRef.current.has(key)) return;
     if (dirty) {
-      pendingSavesRef.current.set(key, {
+      recordEdit({
         itemId: activeItem.id, projectPath: project.projectPath, title: editorTitle, content: editorContent,
       });
     } else {
       pendingSavesRef.current.delete(key);
+      dirtyItemsRef.current.delete(key);
       setSaveState((prev) => (prev === "editing" ? "saved" : prev));
       return;
     }
@@ -363,14 +409,20 @@ export function App() {
       const appWindow = getCurrentWindow();
       const stop = await appWindow.onCloseRequested(async (event) => {
         // Nothing to write: let the window close on its own.
-        if (pendingSavesRef.current.size === 0 && writesInFlightRef.current === 0) return;
+        if (dirtyItemsRef.current.size === 0 && writesInFlightRef.current === 0) return;
         event.preventDefault();
-        try {
-          await flushAutosave();
-        } catch (error) {
-          // The edit is still in pendingSavesRef. Keep the window open with the
-          // text in front of the writer instead of losing it.
-          console.error("[Grimoire] window close stopped: the last edit did not save:", error);
+        writesFailedRef.current = false;
+        // A write that is already running can fail and put its edit back, so
+        // drain until nothing is dirty. The count stops a write that never ends.
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          await flushRef.current().catch(() => {});
+          if (writesFailedRef.current) break;
+          if (dirtyItemsRef.current.size === 0 && writesInFlightRef.current === 0) break;
+        }
+        if (writesFailedRef.current || dirtyItemsRef.current.size > 0) {
+          // Keep the window, with the text in front of the writer, so the edit
+          // is not lost.
+          console.error("[Grimoire] window close stopped: the last edit did not save.");
           return;
         }
         try {
@@ -386,7 +438,7 @@ export function App() {
       console.error("[Grimoire] close handler registration failed:", error);
     });
     return () => { disposed = true; unlisten?.(); };
-  }, [flushAutosave, tauriState]);
+  }, [tauriState]);
 
   // Project handlers
   const handleCreateProject = useCallback(async (name: string, parentDir?: string) => {
@@ -490,6 +542,9 @@ export function App() {
   // Archive item (for VaultTree)
   const handleArchiveItem = useCallback(async (itemId: string) => {
     if (!project || tauriState !== "awake") return;
+    // The editor takes no new edits while the archive runs, so the flush below
+    // is the last word on this item.
+    setArchivingItemId(itemId);
     try {
       // Write the item before it is archived away.
       await flushAutosave();
@@ -501,6 +556,7 @@ export function App() {
       }
       showToast("Item archived");
     } catch (err) { showToast(describeError(err)); }
+    finally { setArchivingItemId(null); }
   }, [project, tauriState, activeItem, showToast, selectItem, flushAutosave]);
 
   // Create node (for VaultTree — accepts parentId)
@@ -551,7 +607,7 @@ export function App() {
     const itemId = editorItemIdRef.current;
     const projectPath = project?.projectPath;
     if (!itemId || !projectPath) return;
-    pendingSavesRef.current.set(pendingSaveKey(itemId, projectPath), { itemId, projectPath, ...values });
+    recordEdit({ itemId, projectPath, ...values });
   }, [project]);
 
   // Title/content changes
@@ -922,6 +978,7 @@ export function App() {
               id="canvas-title" className="title-input" value={editorTitle}
               onChange={e => handleTitleChange(e.target.value)}
               placeholder="Untitled"
+              disabled={archivingItemId !== null && archivingItemId === loadedItemId}
             />
 
             <label className="sr-only" htmlFor="canvas-editor">Editor</label>
@@ -931,6 +988,7 @@ export function App() {
               onChange={e => handleContentChange(e.target.value)}
               placeholder={canUseNative ? "Start writing your story…" : "Create or open a project to start writing."}
               style={{ flex: 1, minHeight: 300 }}
+              disabled={archivingItemId !== null && archivingItemId === loadedItemId}
             />
 
             {saveError && (
