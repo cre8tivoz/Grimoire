@@ -82,5 +82,17 @@ jobs:
         working-directory: src-tauri
 
       - name: Clippy (deny warnings)
-        run: cargo clippy --all-targets -- -D warnings
+        run: |
+          set +e
+          cargo clippy --all-targets -- -D warnings > /tmp/clippy.log 2>&1
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            grep -E '^(error|warning)(\[|:)|^ *-->' /tmp/clippy.log | head -40 | while IFS= read -r line; do
+              echo "::error title=Clippy::${line}"
+            done
+            tail -30 /tmp/clippy.log | while IFS= read -r line; do
+              echo "::error title=Clippy tail::${line}"
+            done
+          fi
+          exit "$status"
         working-directory: src-tauri
