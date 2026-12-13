@@ -1418,6 +1418,7 @@ version = "1.0.0"
 dependencies = [
  "fs2",
  "keyring",
+ "libc",
  "reqwest",
  "rusqlite",
  "serde",
