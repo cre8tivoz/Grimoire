@@ -284,7 +284,7 @@ pub fn open_project_database(project_path: &str) -> CommandResult<Connection> {
     let project_dir = validate_project_dir(PathBuf::from(project_path))?;
     // A restore replaces the database file. Another command must not open the
     // same project for writing while that runs.
-    if self::backup::restore_in_progress() {
+    if self::backup::restore_in_progress(&project_dir) {
         return Err(
             "The project is being restored from a backup. Try again when it finishes."
                 .to_string(),

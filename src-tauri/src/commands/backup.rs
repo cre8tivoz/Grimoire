@@ -2,7 +2,8 @@ use super::*;
 use crate::helpers::{timestamp, timestamp_nanos};
 use rusqlite::backup::Backup;
 use rusqlite::OpenFlags;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// Backups live inside the project folder, next to `grimoire.sqlite`.
@@ -19,26 +20,46 @@ fn backups_dir(project_dir: &Path) -> PathBuf {
     project_dir.join(BACKUP_DIR)
 }
 
-/// True while this process replaces a project database. Other commands must
-/// not open the same project for writing during that window.
-static RESTORE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
-
-pub fn restore_in_progress() -> bool {
-    RESTORE_IN_PROGRESS.load(Ordering::SeqCst)
+/// Projects this process is replacing now. A per-project guard keeps one
+/// restore from blocking commands in another project.
+fn restoring_projects() -> &'static Mutex<HashSet<PathBuf>> {
+    static RESTORING: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    RESTORING.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-struct RestoreGuard;
+fn restore_key(project_dir: &Path) -> PathBuf {
+    project_dir
+        .canonicalize()
+        .unwrap_or_else(|_| project_dir.to_path_buf())
+}
+
+pub fn restore_in_progress(project_dir: &Path) -> bool {
+    let key = restore_key(project_dir);
+    restoring_projects()
+        .lock()
+        .map(|projects| projects.contains(&key))
+        .unwrap_or(false)
+}
+
+struct RestoreGuard {
+    key: PathBuf,
+}
 
 impl RestoreGuard {
-    fn begin() -> Self {
-        RESTORE_IN_PROGRESS.store(true, Ordering::SeqCst);
-        Self
+    fn begin(project_dir: &Path) -> Self {
+        let key = restore_key(project_dir);
+        if let Ok(mut projects) = restoring_projects().lock() {
+            projects.insert(key.clone());
+        }
+        Self { key }
     }
 }
 
 impl Drop for RestoreGuard {
     fn drop(&mut self) {
-        RESTORE_IN_PROGRESS.store(false, Ordering::SeqCst);
+        if let Ok(mut projects) = restoring_projects().lock() {
+            projects.remove(&self.key);
+        }
     }
 }
 
@@ -535,7 +556,7 @@ pub fn project_backup_restore(
     let live_path = PathBuf::from(&metadata.database_path);
     // Other commands must not write this project while its database is being
     // replaced. Drop the guard on every return path.
-    let _restore = RestoreGuard::begin();
+    let _restore = RestoreGuard::begin(&project_dir);
     let staged_path = stage_restored_database(&backup_path, &project_dir)?;
     let safety = if database_file_is_readable(&live_path) {
         let mut live = match Connection::open(&live_path) {
