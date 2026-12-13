@@ -56,7 +56,7 @@ pub fn project_create(request: ProjectCreateRequest) -> CommandResult<ProjectMet
             }
             // Resume only a folder a Grimoire attempt left behind: a live claim
             // or an empty folder. Anything else is not ours.
-            let resumable_entry = project_dir.join(CREATE_LOCK_FILE).is_file()
+            let resumable_entry = is_regular_file(&project_dir.join(CREATE_LOCK_FILE))
                 || folder_is_empty(&project_dir);
             if !resumable_entry {
                 return Err(format!(
@@ -199,6 +199,11 @@ fn folder_is_empty(project_dir: &std::path::Path) -> bool {
 /// itself and lets it go at once, so an unlocked leftover file from a crashed
 /// run does not count as held.
 fn lock_is_held(lock_path: &std::path::Path) -> bool {
+    match fs::symlink_metadata(lock_path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        // A link is not a claim: it is not ours to open or trust.
+        _ => return false,
+    }
     let Ok(file) = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -228,6 +233,19 @@ fn acquire_create_lock(project_dir: &std::path::Path) -> CommandResult<String> {
             project_dir.display()
         )
     };
+    // Never follow a link. A planted .creating.lock could point at another
+    // writable file, and the token write would truncate that file instead.
+    match fs::symlink_metadata(&lock_path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => {
+            return Err(format!(
+                "Could not start project creation at {}: the lock file is not a regular file.",
+                project_dir.display()
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(start_error(error)),
+    }
     let mut file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -253,7 +271,9 @@ fn acquire_create_lock(project_dir: &std::path::Path) -> CommandResult<String> {
 }
 
 fn release_create_lock(project_dir: &std::path::Path, token: &str) {
-    // Dropping the handle releases the OS lock.
+    // Dropping the handle releases the OS lock. Removing the file afterwards can
+    // race with a paused acquirer that already opened the old inode; issue #114
+    // records that limit and the options for it.
     let held = with_held_locks(|locks| locks.remove(project_dir));
     drop(held);
     let lock_path = project_dir.join(CREATE_LOCK_FILE);
@@ -287,7 +307,7 @@ fn open_or_create_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMe
             Err(not_demo_error(project_dir))
         }
         Ok(_) if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE))
-            && project_dir.join(CREATE_LOCK_FILE).is_file()
+            && is_regular_file(&project_dir.join(CREATE_LOCK_FILE))
             && lock_is_held(&project_dir.join(CREATE_LOCK_FILE)) =>
         {
             Err(creation_in_progress_error(project_dir))
@@ -495,6 +515,28 @@ mod tests {
         assert!(err.contains("already in progress"));
 
         release_create_lock(&project_dir, &token);
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_create_refuses_a_symlinked_lock_file() {
+        // A planted link must not be followed, or the token write would
+        // truncate the file it points at.
+        let temp_dir = std::env::temp_dir().join(format!(
+            "grimoire_create_symlink_lock_test_{}",
+            crate::helpers::timestamp_nanos()
+        ));
+        let project_dir = temp_dir.join("Linked.grimoire");
+        fs::create_dir_all(&project_dir).unwrap();
+        let target = temp_dir.join("notes.txt");
+        fs::write(&target, "user notes").unwrap();
+        std::os::unix::fs::symlink(&target, project_dir.join(CREATE_LOCK_FILE)).unwrap();
+
+        let err = acquire_create_lock(&project_dir).unwrap_err();
+        assert!(err.contains("not a regular file"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "user notes");
+
         let _ = fs::remove_dir_all(&temp_dir);
     }
 
