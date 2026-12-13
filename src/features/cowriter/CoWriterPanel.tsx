@@ -154,7 +154,7 @@ export function CoWriterPanel(props: CoWriterPanelProps) {
           <div className="provider-grid" role="radiogroup" aria-label="AI provider">
             {AI_PROVIDERS.map((provider) => (
               <button key={provider} className={provider === props.activeProvider ? "provider-button active" : "provider-button"} type="button" role="radio" aria-checked={provider === props.activeProvider} onClick={() => props.onProviderSelection(provider)}>
-                <span>{providerLabels[provider]}</span><small>{cloudProvider(provider) ? "BYOK cloud" : "Local"}</small>
+                <span>{providerLabels[provider]}</span>{" "}<small>{cloudProvider(provider) ? "BYOK cloud" : "Local"}</small>
               </button>
             ))}
           </div>

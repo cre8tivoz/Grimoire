@@ -1239,6 +1239,29 @@ select:focus-visible,
   gap: 8px;
 }
 
+.disclosure-panel {
+  width: min(520px, calc(100vw - 48px));
+}
+
+.disclosure-copy {
+  display: grid;
+  gap: 10px;
+  max-height: min(40vh, 340px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.disclosure-copy p {
+  margin: 0;
+  line-height: 1.55;
+}
+
+.disclosure-panel .inline-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .onboarding-panel .dismiss {
   position: absolute;
   top: 14px;

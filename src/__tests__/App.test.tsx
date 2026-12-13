@@ -437,6 +437,106 @@ describe("App Header and Panel Accessibility", () => {
     );
   });
 
+  /** Answers the cloud provider commands the consent gate calls. */
+  function mockCloudProvider({ active = false }: { active?: boolean } = {}) {
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    let accepted = false;
+    const providers = () => [{
+      provider: "openAi",
+      displayName: "OpenAI",
+      baseUrl: null,
+      selectedModel: "gpt-5-mini",
+      apiKeyPresent: true,
+      disclosureAcceptedAt: accepted ? "2026-12-13T00:00:00Z" : null,
+      enabled: true,
+    }];
+    const disclosureCopy = "Cloud model disclosure\n\nGrimoire will send your prompt and Vault excerpts to the selected provider.";
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "ai_get_provider_settings") {
+        return Promise.resolve({
+          activeProvider: active ? "openAi" : "ollama",
+          providers: providers(),
+          cloudDisclosureCopy: disclosureCopy,
+        });
+      }
+      if (cmd === "ai_select_provider") {
+        return Promise.resolve({ activeProvider: "openAi", providers: providers(), cloudDisclosureCopy: disclosureCopy });
+      }
+      if (cmd === "ai_accept_cloud_disclosure") {
+        accepted = true;
+        return Promise.resolve({ activeProvider: "openAi", providers: providers(), cloudDisclosureCopy: disclosureCopy });
+      }
+      return defaultImpl(cmd, args);
+    });
+  }
+
+  it("keeps the cloud provider unselected and records no consent when the user cancels", async () => {
+    const user = userEvent.setup();
+    mockCloudProvider();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+    await user.click(await screen.findByRole("button", { name: "Expand Engine section" }));
+
+    await user.click(screen.getByRole("radio", { name: "OpenAI BYOK cloud" }));
+
+    // The disclosure appears with the provider's name, and the old provider stays.
+    const dialog = await screen.findByRole("dialog", { name: "Send to OpenAI?" });
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Ollama Local" })).toHaveAttribute("aria-checked", "true");
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByRole("dialog", { name: "Send to OpenAI?" })).not.toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "OpenAI BYOK cloud" })).toHaveAttribute("aria-checked", "false");
+    expect(mockInvoke).not.toHaveBeenCalledWith("ai_accept_cloud_disclosure", expect.anything());
+    expect(mockInvoke).not.toHaveBeenCalledWith("ai_select_provider", expect.anything());
+  });
+
+  it("selects the cloud provider and records consent only when the user accepts", async () => {
+    const user = userEvent.setup();
+    mockCloudProvider();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+    await user.click(await screen.findByRole("button", { name: "Expand Engine section" }));
+    await user.click(screen.getByRole("radio", { name: "OpenAI BYOK cloud" }));
+
+    expect(await screen.findByRole("dialog", { name: "Send to OpenAI?" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Send to OpenAI" }));
+
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("ai_accept_cloud_disclosure", {
+      request: { projectPath: "/test/demo.grimoire", provider: "openAi" },
+    }));
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("ai_select_provider", {
+      request: { projectPath: "/test/demo.grimoire", provider: "openAi" },
+    }));
+    expect(screen.queryByRole("dialog", { name: "Send to OpenAI?" })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: "OpenAI BYOK cloud" })).toHaveAttribute("aria-checked", "true"),
+    );
+  });
+
+  it("asks for consent before it sends a Co-Writer question to a cloud provider", async () => {
+    const user = userEvent.setup();
+    mockCloudProvider({ active: true });
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+
+    await user.type(await screen.findByLabelText("Co-Writer question prompt"), "What next?");
+    await user.click(screen.getByRole("button", { name: /Ask Co-Writer/i }));
+
+    // The question waits: no text leaves the machine before the user accepts.
+    expect(await screen.findByRole("dialog", { name: "Send to OpenAI?" })).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith("chat_with_vault", expect.anything());
+    expect(mockInvoke).not.toHaveBeenCalledWith("ai_accept_cloud_disclosure", expect.anything());
+
+    await user.click(screen.getByRole("button", { name: "Send to OpenAI" }));
+
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("ai_accept_cloud_disclosure", {
+      request: { projectPath: "/test/demo.grimoire", provider: "openAi" },
+    }));
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("chat_with_vault", expect.anything()));
+  });
+
   it("writes the last edit before switching to another item", async () => {
     const user = userEvent.setup();
     const editor = await openDemoWithTwoItems(user);

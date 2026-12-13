@@ -19,6 +19,7 @@ import {
 } from "./vault";
 import { useCoWriter } from "../features/cowriter/useCoWriter";
 import { CoWriterPanel } from "../features/cowriter/CoWriterPanel";
+import { CloudDisclosureDialog } from "../features/cowriter/CloudDisclosureDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SettingsPanel } from "../features/settings/SettingsPanel";
 import { VaultTree } from "../features/vault/VaultTree";
@@ -1151,6 +1152,18 @@ export function App() {
         onApiKeyDelete={() => { coWriter.onApiKeyDelete(); }}
         hasApiKey={coWriter.activeProviderSettings?.apiKeyPresent ?? false}
       />
+
+      {/* Consent gate: no writing goes to a cloud provider until the user accepts (issue #99). */}
+      {coWriter.pendingCloudProvider ? (
+        <CloudDisclosureDialog
+          provider={coWriter.pendingCloudProvider}
+          copy={coWriter.cloudDisclosureCopy}
+          busy={coWriter.cloudConsentBusy}
+          error={coWriter.cloudConsentError}
+          onAccept={coWriter.onAcceptCloudDisclosure}
+          onCancel={coWriter.onCancelCloudDisclosure}
+        />
+      ) : null}
     </main>
   );
 }
