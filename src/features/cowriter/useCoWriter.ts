@@ -21,6 +21,8 @@ export function useCoWriter(
   onSelectItem: (id: string) => void,
   onInsertText: (text: string) => void,
   showToast: (msg: string) => void,
+  /** True while the active item is archiving, so no text can land in it. */
+  insertBlocked = false,
 ) {
   const canUseNative = tauriState === "awake" && projectPath !== null;
 
@@ -372,10 +374,16 @@ export function useCoWriter(
 
   const handleInsertAnswer = useCallback(() => {
     if (!cowriterAnswer) return;
+    // An archive owns the item's text, so an insertion now would be rejected by
+    // the archived row. Keep the answer so the writer can insert it elsewhere.
+    if (insertBlocked) {
+      setCowriterStatus("Wait for the archive to finish before inserting.");
+      return;
+    }
     onInsertText(cowriterAnswer);
     setCowriterAnswer("");
     setCowriterStatus("Answer inserted into Canvas.");
-  }, [cowriterAnswer, onInsertText]);
+  }, [cowriterAnswer, insertBlocked, onInsertText]);
 
   const handleCopyAnswer = useCallback(() => {
     if (!cowriterAnswer) return;

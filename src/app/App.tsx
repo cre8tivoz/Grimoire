@@ -732,6 +732,8 @@ export function App() {
     // a close that follows still writes it, even during a running save.
     (text) => handleContentChange(editorValuesRef.current.content + "\n\n" + text),
     showToast,
+    // An archived item takes no insertion (#118).
+    archivingItemIds.has(loadedItemId),
   );
 
   // ── Shell class ──
@@ -1166,6 +1168,7 @@ export function App() {
               onCowriterPromptChange={(v) => coWriter.setCowriterPrompt(v)}
               onRunCowriter={coWriter.onRunCowriter}
               onInsertAnswer={coWriter.onInsertAnswer}
+              insertDisabled={archivingItemIds.has(loadedItemId)}
               onCopyAnswer={coWriter.onCopyAnswer}
               onDiscardAnswer={coWriter.onDiscardAnswer}
               onRewriteClean={coWriter.onRewriteClean}

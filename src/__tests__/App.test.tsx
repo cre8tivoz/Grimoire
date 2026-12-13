@@ -615,6 +615,36 @@ describe("App Header and Panel Accessibility", () => {
     await waitFor(() => expect(screen.getByLabelText("Editor")).toBeEnabled());
   });
 
+  it("keeps the Co-Writer answer when the active item is archiving", async () => {
+    const user = userEvent.setup();
+    await openDemoWithTwoItems(user);
+
+    // An answer is ready in the Co-Writer panel.
+    await user.type(screen.getByLabelText("Co-Writer question prompt"), "What next?");
+    await user.click(screen.getByRole("button", { name: /Ask Co-Writer/i }));
+    await screen.findByText("New insight");
+
+    let releaseArchive: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { releaseArchive = resolve; });
+    holdWrites((cmd) => {
+      if (cmd !== "db_archive_item") return undefined;
+      return gate.then(() => ({ wings: [], itemCount: 0 }));
+    });
+
+    await user.click(screen.getByLabelText("Archive Chapter 1"));
+    await waitFor(() => expect(screen.getByLabelText("Editor")).toBeDisabled());
+
+    // The Canvas takes no insertion, and the answer stays for the writer.
+    const insert = () => screen.getByRole("button", { name: /insert/i });
+    expect(insert()).toBeDisabled();
+    expect(screen.getByText("New insight")).toBeInTheDocument();
+
+    await act(async () => { releaseArchive(); });
+    await waitFor(() => expect(insert()).toBeEnabled());
+    expect(insert()).toHaveAccessibleName("Insert answer into Canvas");
+    expect(screen.getByText("New insight")).toBeInTheDocument();
+  });
+
   it("writes the last edit before the window closes", async () => {
     const user = userEvent.setup();
     const editor = await openDemoWithTwoItems(user);
