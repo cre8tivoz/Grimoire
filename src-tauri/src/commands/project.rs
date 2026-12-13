@@ -518,9 +518,7 @@ mod tests {
         assert_eq!(PathBuf::from(&first.project_path), project_dir);
         assert!(project_dir.join(DEMO_MARKER_FILE).is_file());
 
-        let second = open_or_create_demo(&project_dir).unwrap();
-        assert_eq!(second.project_path, first.project_path);
-
+        // Inspect the database before reopening can repair its stored paths.
         let connection =
             rusqlite::Connection::open(project_dir.join("grimoire.sqlite")).unwrap();
         let stored_path: String = connection
@@ -530,8 +528,22 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
+        let stored_db: String = connection
+            .query_row(
+                "SELECT value FROM project_metadata WHERE key = 'database_path'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(PathBuf::from(stored_path), project_dir);
+        assert_eq!(
+            PathBuf::from(stored_db),
+            project_dir.join("grimoire.sqlite")
+        );
         drop(connection);
+
+        let second = open_or_create_demo(&project_dir).unwrap();
+        assert_eq!(second.project_path, first.project_path);
 
         let _ = fs::remove_dir_all(&project_dir);
     }
