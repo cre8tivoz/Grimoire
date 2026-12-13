@@ -122,13 +122,59 @@ fn display_version(tag: &str) -> &str {
 }
 
 fn is_release_page(url: &str) -> bool {
-    url.starts_with(RELEASE_PAGE_PREFIX)
-        && !url.contains("..")
-        && url.chars().all(|character| {
-            !character.is_whitespace()
-                && (character.is_ascii_alphanumeric()
-                    || matches!(character, '/' | '-' | '_' | '.' | ':'))
-        })
+    let Some(tag) = url
+        .strip_prefix(RELEASE_PAGE_PREFIX)
+        .and_then(|rest| rest.strip_prefix("tag/"))
+    else {
+        return false;
+    };
+    if tag.is_empty()
+        || tag.contains("..")
+        || tag.chars().any(|character| character.is_whitespace())
+    {
+        return false;
+    }
+    let bytes = tag.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'%' {
+            if index + 2 >= bytes.len()
+                || !bytes[index + 1].is_ascii_hexdigit()
+                || !bytes[index + 2].is_ascii_hexdigit()
+            {
+                return false;
+            }
+            index += 3;
+            continue;
+        }
+        let allowed = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b':'
+                    | b'@'
+                    | b'/'
+            );
+        if !allowed {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 fn update_from_release(current: &str, release: GitHubRelease) -> CommandResult<UpdateCheckResult> {
@@ -296,13 +342,29 @@ mod tests {
     }
 
     #[test]
+    fn accepts_a_release_tag_with_build_metadata() {
+        let result = update_from_release("1.0.0", release("v1.2.0+build.2")).unwrap();
+        assert_eq!(result.latest_version, "1.2.0+build.2");
+        assert!(result.update_available);
+        assert!(is_release_page(
+            "https://github.com/cre8tivoz/Grimoire/releases/tag/v1.2.0%2Bbuild.2"
+        ));
+    }
+
+    #[test]
     fn release_links_are_limited_to_this_repository() {
         assert!(is_release_page(
             "https://github.com/cre8tivoz/Grimoire/releases/tag/v1.0.0"
         ));
+        assert!(is_release_page(
+            "https://github.com/cre8tivoz/Grimoire/releases/tag/v1.2.0+build.2"
+        ));
         assert!(!is_release_page("https://example.com/releases/tag/v1.0.0"));
         assert!(!is_release_page(
             "https://github.com/cre8tivoz/Grimoire/releases/../../other"
+        ));
+        assert!(!is_release_page(
+            "https://github.com/cre8tivoz/Grimoire/releases/tag/v1.0.0%ZZ"
         ));
     }
 
