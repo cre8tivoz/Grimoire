@@ -271,17 +271,19 @@ fn acquire_create_lock(project_dir: &std::path::Path) -> CommandResult<String> {
 }
 
 fn release_create_lock(project_dir: &std::path::Path, token: &str) {
-    // Dropping the handle releases the OS lock. Removing the file afterwards can
-    // race with a paused acquirer that already opened the old inode; issue #114
-    // records that limit and the options for it.
+    // Dropping the handle releases the OS lock.
     let held = with_held_locks(|locks| locks.remove(project_dir));
     drop(held);
+    // The file stays. A removed file can be replaced by a new one while an
+    // acquirer still holds the old one open, and then two creators lock two
+    // different files at the same path. A stable file cannot do that (Codex on
+    // PR #113). Only our own token is cleared, so a newer claim is left alone.
     let lock_path = project_dir.join(CREATE_LOCK_FILE);
     if fs::read_to_string(&lock_path)
         .map(|value| value == token)
         .unwrap_or(false)
     {
-        let _ = fs::remove_file(&lock_path);
+        let _ = fs::write(&lock_path, b"");
     }
 }
 
@@ -536,6 +538,27 @@ mod tests {
         let err = acquire_create_lock(&project_dir).unwrap_err();
         assert!(err.contains("not a regular file"));
         assert_eq!(fs::read_to_string(&target).unwrap(), "user notes");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn a_release_keeps_the_lock_file_for_the_next_creator() {
+        // The file must keep its identity across claims, or a paused acquirer
+        // could lock an old file while another creator locks a new one.
+        let temp_dir = std::env::temp_dir().join(format!(
+            "grimoire_create_lock_stable_test_{}",
+            crate::helpers::timestamp_nanos()
+        ));
+        let project_dir = temp_dir.join("Stable.grimoire");
+        fs::create_dir_all(&project_dir).unwrap();
+
+        let first = acquire_create_lock(&project_dir).unwrap();
+        release_create_lock(&project_dir, &first);
+        assert!(is_regular_file(&project_dir.join(CREATE_LOCK_FILE)));
+
+        let second = acquire_create_lock(&project_dir).unwrap();
+        release_create_lock(&project_dir, &second);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
