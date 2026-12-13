@@ -142,6 +142,8 @@ export function App() {
   const [saveEpoch, setSaveEpoch] = useState(0);
   /** Items whose archive is running. Their editors take no new edits. */
   const [archivingItemIds, setArchivingItemIds] = useState<Set<string>>(() => new Set());
+  /** The same ids, for checks that run outside render. */
+  const archivingIdsRef = useRef<Set<string>>(new Set());
 
   // Search
   const [searchQuery, setSearchQuery] = useState("");
@@ -228,6 +230,15 @@ export function App() {
 
   /** True while a claimed write for this item can still reach the disk. */
   const isSaveClaimed = (key: string) => (claimedSavesRef.current.get(key) ?? 0) > 0;
+
+  /** Adds or removes one item from the running-archive set. */
+  const markArchiving = (itemId: string, archiving: boolean) => {
+    const next = new Set(archivingIdsRef.current);
+    if (archiving) next.add(itemId);
+    else next.delete(itemId);
+    archivingIdsRef.current = next;
+    setArchivingItemIds(next);
+  };
 
   const writePendingSave = useCallback(async (pending: PendingSave) => {
     const key = pendingSaveKey(pending.itemId, pending.projectPath);
@@ -411,6 +422,10 @@ export function App() {
     // A write for this item is running. It re-runs this effect when it lands,
     // and it must not be given the same edit twice.
     if (runningItemsRef.current.has(key)) return;
+    // An archive owns this item's text, so text equal to the stored copy is the
+    // text the archive flush already wrote. Recording it again would retry a
+    // write to an archived row and hold the window open (#118).
+    if (!dirty && archivingIdsRef.current.has(activeItem.id)) return;
     // A write for this item is queued behind another item. Text that matches the
     // last saved value is still a correction while that write waits: it must
     // reach the disk after the queued write, or the revert is lost (#122).
@@ -581,11 +596,16 @@ export function App() {
     // The editor takes no new edits while the archive runs, so the flush below
     // is the last word on this item. Keep one id per running archive: a second
     // archive must not clear the first item's lock (#118).
-    setArchivingItemIds((ids) => new Set(ids).add(itemId));
+    markArchiving(itemId, true);
     try {
       // Write the item before it is archived away.
       await flushAutosave();
       const tree = await archiveVaultItem(project.projectPath, itemId);
+      // The row is archived, so no write can land in it now. Drop what the
+      // archive flush left, so it cannot block the next close.
+      const key = pendingSaveKey(itemId, project.projectPath);
+      pendingSavesRef.current.delete(key);
+      dirtyItemsRef.current.delete(key);
       setVaultTree(tree);
       if (activeItem?.id === itemId) {
         const items = flattenVaultItems(tree);
@@ -593,13 +613,7 @@ export function App() {
       }
       showToast("Item archived");
     } catch (err) { showToast(describeError(err)); }
-    finally {
-      setArchivingItemIds((ids) => {
-        const next = new Set(ids);
-        next.delete(itemId);
-        return next;
-      });
-    }
+    finally { markArchiving(itemId, false); }
   }, [project, tauriState, activeItem, showToast, selectItem, flushAutosave]);
 
   // Create node (for VaultTree — accepts parentId)
