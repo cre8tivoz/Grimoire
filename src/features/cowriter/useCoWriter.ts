@@ -331,14 +331,23 @@ export function useCoWriter(
       const selectedOk = await applyProviderSelection(provider);
       if (projectGenerationRef.current !== generation) return;
       if (!selectedOk) {
-        setCowriterState("failed");
-        setCowriterStatus("Could not select provider.");
+        // A selection that only changes the provider must not touch the state of
+        // a running answer. Ask owns that state here only when runAfter is set.
+        if (runAfter) {
+          setCowriterState("failed");
+          setCowriterStatus("Could not select provider.");
+        }
         return;
       }
     } catch (err) {
       if (projectGenerationRef.current !== generation) return;
       // Keep the dialog open: consent is not recorded, so nothing can be sent.
       setDisclosureError(`Could not record your consent. ${err}`);
+      // No answer will run, so Ask must not stay disabled when the user cancels.
+      if (runAfter) {
+        setCowriterState("idle");
+        setCowriterStatus("Consent not recorded. Nothing was sent.");
+      }
       return;
     } finally {
       // Consent and the provider choice are done. The answer runs on its own, so

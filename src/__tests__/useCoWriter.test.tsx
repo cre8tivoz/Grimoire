@@ -183,4 +183,31 @@ describe("useCoWriter cloud consent", () => {
     });
     expect(view.result.current.cowriterState).toBe("success");
   });
+
+  it("lets Ask work again when recording consent fails", async () => {
+    api.getProviderSettings.mockResolvedValue({
+      activeProvider: "openAi",
+      providers: [settings("openAi", null)],
+      cloudDisclosureCopy: "Copy.",
+    });
+    api.acceptCloudDisclosure.mockRejectedValue(new Error("disk full"));
+
+    const view = renderCoWriter("/book-a.grimoire");
+    await waitFor(() => expect(view.result.current.activeProvider).toBe("openAi"));
+
+    act(() => view.result.current.setCowriterPrompt("What next?"));
+    act(() => view.result.current.onRunCowriter());
+    expect(view.result.current.pendingCloudProvider).toBe("openAi");
+
+    await act(async () => { await view.result.current.onAcceptCloudDisclosure(); });
+
+    expect(view.result.current.cloudConsentError).toContain("Could not record your consent");
+    // No answer started, so Ask must not stay disabled after the failure.
+    expect(view.result.current.cowriterState).toBe("idle");
+
+    act(() => view.result.current.onCancelCloudDisclosure());
+    expect(view.result.current.pendingCloudProvider).toBeNull();
+    expect(view.result.current.cowriterState).toBe("idle");
+    expect(api.chatWithVault).not.toHaveBeenCalled();
+  });
 });
