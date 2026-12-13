@@ -20,7 +20,7 @@ mod storyplan_e2e_tests;
 use commands::{
     ai as ai_cmds, app_exit, backup as backup_cmds, db_init as db_init_cmds, export as export_cmds, ollama as ollama_cmds,
     project as project_cmds, search as search_cmds, storyplan as storyplan_cmds,
-    vault as vault_cmds, wards as wards_cmds,
+    updates as updates_cmds, vault as vault_cmds, wards as wards_cmds,
 };
 
 fn main() {
@@ -85,6 +85,9 @@ fn main() {
             storyplan_cmds::storyplan_candidate_list,
             storyplan_cmds::storyplan_candidate_resolve,
             storyplan_cmds::storyplan_regenerate,
+            updates_cmds::app_version,
+            updates_cmds::check_for_updates,
+            updates_cmds::open_release_page,
             external_vault_parse,
         ])
         .run(tauri::generate_context!())
