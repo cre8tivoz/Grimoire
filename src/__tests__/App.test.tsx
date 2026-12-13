@@ -553,6 +553,68 @@ describe("App Header and Panel Accessibility", () => {
     expect(await screen.findByLabelText("Editor")).toHaveValue("Second body");
   });
 
+  it("writes a reverted value after the write it was queued behind", async () => {
+    const user = userEvent.setup();
+    const editor = await openDemoWithTwoItems(user);
+    const writes = holdWrites();
+
+    // Item 2's write holds the chain, so item 1's write can only queue.
+    await user.click(screen.getByTitle("Chapter 2"));
+    await waitFor(() => expect(editor).toHaveValue("Second body"));
+    await user.clear(editor);
+    await user.type(editor, "Second edit");
+    await waitFor(() => expect(writes.updates).toHaveLength(1), { timeout: 3000 });
+
+    // Edit item 1 and claim its write with a click on its own row.
+    await user.click(screen.getByTitle("Chapter 1"));
+    await waitFor(() => expect(editor).toHaveValue("First body"));
+    await user.clear(editor);
+    await user.type(editor, "One more sentence");
+    await user.click(screen.getByTitle("Chapter 1"));
+
+    // The writer takes the edit back before the queued write reaches the disk.
+    await user.clear(editor);
+    await user.type(editor, "First body");
+
+    // Leave the item. The queued write still lands, so the revert must follow it.
+    await user.click(screen.getByTitle("Chapter 2"));
+    await act(async () => { writes.release(); });
+    await waitFor(() => expect(writes.updates).toHaveLength(3), { timeout: 3000 });
+    expect(writes.updates).toEqual([
+      { itemId: "item-2", content: "Second edit" },
+      { itemId: "item-1", content: "One more sentence" },
+      { itemId: "item-1", content: "First body" },
+    ]);
+
+    // The stored copy is the reverted text, not the queued one.
+    await user.click(screen.getByTitle("Chapter 1"));
+    await waitFor(() => expect(editor).toHaveValue("First body"), { timeout: 3000 });
+  });
+
+  it("keeps the editor locked until each archive ends", async () => {
+    const user = userEvent.setup();
+    const editor = await openDemoWithTwoItems(user);
+    let releaseArchives: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { releaseArchives = resolve; });
+    const archived: string[] = [];
+    holdWrites((cmd, args) => {
+      if (cmd !== "db_archive_item") return undefined;
+      archived.push((args as { request: { itemId: string } }).request.itemId);
+      return gate.then(() => ({ wings: [], itemCount: 0 }));
+    });
+
+    await user.click(screen.getByLabelText("Archive Chapter 1"));
+    await waitFor(() => expect(screen.getByLabelText("Editor")).toBeDisabled());
+
+    // A second archive must not unlock the first item's editor.
+    await user.click(screen.getByLabelText("Archive Chapter 2"));
+    expect(screen.getByLabelText("Editor")).toBeDisabled();
+
+    await act(async () => { releaseArchives(); });
+    await waitFor(() => expect(archived).toEqual(["item-1", "item-2"]));
+    await waitFor(() => expect(screen.getByLabelText("Editor")).toBeEnabled());
+  });
+
   it("writes the last edit before the window closes", async () => {
     const user = userEvent.setup();
     const editor = await openDemoWithTwoItems(user);
