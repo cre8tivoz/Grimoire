@@ -1,9 +1,11 @@
 use super::*;
+use fs2::FileExt;
+use std::collections::HashMap;
 use std::io::Write;
+use std::sync::{Mutex, OnceLock};
 use tauri::Manager;
 
 const CREATE_LOCK_FILE: &str = ".creating.lock";
-const CREATE_LOCK_STALE_SECS: u64 = 60;
 const DEMO_MARKER_FILE: &str = ".grimoire-demo";
 const DEMO_PROJECT_NAME: &str = "Grimoire Demo";
 const DEMO_STAGING_PREFIX: &str = ".grimoire-demo-staging-";
@@ -162,17 +164,29 @@ fn existing_project_error(project_dir: &std::path::Path) -> String {
     )
 }
 
-fn create_lock_file(lock_path: &std::path::Path, token: &str) -> std::io::Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(lock_path)?;
-    if let Err(error) = file.write_all(token.as_bytes()) {
-        // The lock is ours because the exclusive create succeeded.
-        let _ = fs::remove_file(lock_path);
-        return Err(error);
-    }
-    Ok(())
+/// The lock file of each folder this process is creating, still open.
+///
+/// The open file must stay alive: closing it releases the OS lock, and then
+/// another creator could claim a folder that this one still writes to.
+type HeldLocks = HashMap<PathBuf, std::fs::File>;
+
+fn held_create_locks() -> &'static Mutex<HeldLocks> {
+    static LOCKS: OnceLock<Mutex<HeldLocks>> = OnceLock::new();
+    LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn with_held_locks<T>(action: impl FnOnce(&mut HeldLocks) -> T) -> T {
+    let mut locks = held_create_locks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    action(&mut locks)
+}
+
+/// An OS lock held by another file handle makes the try-lock fail. The exact
+/// error kind differs per platform, so compare it with the one fs2 documents.
+fn is_lock_contention(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::WouldBlock
+        || error.raw_os_error() == fs2::lock_contended_error().raw_os_error()
 }
 
 fn folder_is_empty(project_dir: &std::path::Path) -> bool {
@@ -181,42 +195,67 @@ fn folder_is_empty(project_dir: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-fn lock_is_stale(lock_path: &std::path::Path) -> bool {
-    fs::metadata(lock_path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
-        .and_then(|modified| modified.elapsed().ok())
-        .is_some_and(|age| age.as_secs() > CREATE_LOCK_STALE_SECS)
+/// True while a live process holds the creation lock. The check claims the lock
+/// itself and lets it go at once, so an unlocked leftover file from a crashed
+/// run does not count as held.
+fn lock_is_held(lock_path: &std::path::Path) -> bool {
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+    else {
+        return false;
+    };
+    let held = match file.try_lock_exclusive() {
+        Ok(()) => false,
+        Err(error) => is_lock_contention(&error),
+    };
+    let _ = FileExt::unlock(&file);
+    held
 }
 
-/// Claim a project folder for this process. A live creator keeps its lock; an
-/// interrupted one goes stale and can be taken over, so creation is retryable.
+/// Claim a project folder for this process with an OS file lock. The claim ends
+/// when the owning process closes the file, so a creator keeps it for as long as
+/// it runs — a pause, a slow disk or a debugger cannot hand the folder to a
+/// second creator. A file left by a crashed run is not locked, so the next
+/// attempt takes it over at once and creation stays retryable (issue #108).
 fn acquire_create_lock(project_dir: &std::path::Path) -> CommandResult<String> {
     let lock_path = project_dir.join(CREATE_LOCK_FILE);
     let token = format!("{}-{}", std::process::id(), crate::helpers::timestamp_nanos());
-    match create_lock_file(&lock_path, &token) {
-        Ok(()) => Ok(token),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if !lock_is_stale(&lock_path) {
-                return Err(creation_in_progress_error(project_dir));
-            }
-            let _ = fs::remove_file(&lock_path);
-            create_lock_file(&lock_path, &token).map_err(|error| {
-                format!(
-                    "Could not start project creation at {}: {error}",
-                    project_dir.display()
-                )
-            })?;
-            Ok(token)
-        }
-        Err(error) => Err(format!(
+    let start_error = |error: std::io::Error| {
+        format!(
             "Could not start project creation at {}: {error}",
             project_dir.display()
-        )),
+        )
+    };
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(&lock_path)
+        .map_err(start_error)?;
+    match file.try_lock_exclusive() {
+        Ok(()) => {}
+        Err(error) if is_lock_contention(&error) => {
+            return Err(creation_in_progress_error(project_dir));
+        }
+        Err(error) => return Err(start_error(error)),
     }
+    // The token names the claim for debugging. The OS lock is what fences
+    // writers, because a token check alone cannot stop a second creator.
+    if let Err(error) = file.set_len(0).and_then(|()| file.write_all(token.as_bytes())) {
+        return Err(start_error(error));
+    }
+    with_held_locks(|locks| {
+        locks.insert(project_dir.to_path_buf(), file);
+    });
+    Ok(token)
 }
 
 fn release_create_lock(project_dir: &std::path::Path, token: &str) {
+    // Dropping the handle releases the OS lock.
+    let held = with_held_locks(|locks| locks.remove(project_dir));
+    drop(held);
     let lock_path = project_dir.join(CREATE_LOCK_FILE);
     if fs::read_to_string(&lock_path)
         .map(|value| value == token)
@@ -249,7 +288,7 @@ fn open_or_create_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMe
         }
         Ok(_) if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE))
             && project_dir.join(CREATE_LOCK_FILE).is_file()
-            && !lock_is_stale(&project_dir.join(CREATE_LOCK_FILE)) =>
+            && lock_is_held(&project_dir.join(CREATE_LOCK_FILE)) =>
         {
             Err(creation_in_progress_error(project_dir))
         }
@@ -415,7 +454,8 @@ mod tests {
         ));
         let project_dir = temp_dir.join("Busy.grimoire");
         fs::create_dir_all(&project_dir).unwrap();
-        fs::write(project_dir.join(CREATE_LOCK_FILE), "live").unwrap();
+        // A live creator holds the OS lock. A plain file does not count (#108).
+        let token = acquire_create_lock(&project_dir).unwrap();
 
         let request = ProjectCreateRequest {
             name: "Busy".to_string(),
@@ -423,6 +463,56 @@ mod tests {
         };
         let err = project_create(request).unwrap_err();
         assert!(err.contains("already in progress"));
+
+        release_create_lock(&project_dir, &token);
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn project_create_does_not_take_over_a_live_lock_of_any_age() {
+        // The old code took over a lock older than 60 seconds, so a paused owner
+        // and a second creator could both write the folder (issue #108).
+        let temp_dir = std::env::temp_dir().join(format!(
+            "grimoire_create_old_lock_test_{}",
+            crate::helpers::timestamp_nanos()
+        ));
+        let project_dir = temp_dir.join("Slow.grimoire");
+        fs::create_dir_all(&project_dir).unwrap();
+        let token = acquire_create_lock(&project_dir).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+        fs::File::options()
+            .write(true)
+            .open(project_dir.join(CREATE_LOCK_FILE))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let request = ProjectCreateRequest {
+            name: "Slow".to_string(),
+            parent_dir: Some(temp_dir.to_string_lossy().to_string()),
+        };
+        let err = project_create(request).unwrap_err();
+        assert!(err.contains("already in progress"));
+
+        release_create_lock(&project_dir, &token);
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn a_released_lock_can_be_taken_again_at_once() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "grimoire_create_lock_reuse_test_{}",
+            crate::helpers::timestamp_nanos()
+        ));
+        let project_dir = temp_dir.join("Retry.grimoire");
+        fs::create_dir_all(&project_dir).unwrap();
+
+        let first = acquire_create_lock(&project_dir).unwrap();
+        release_create_lock(&project_dir, &first);
+        // No stale timeout to wait out: the file is unlocked, so it is free.
+        let second = acquire_create_lock(&project_dir).unwrap();
+        assert_ne!(first, second);
+        release_create_lock(&project_dir, &second);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
@@ -564,23 +654,23 @@ mod tests {
     fn demo_open_reports_a_live_publish_as_busy() {
         let project_dir = demo_test_dir("lock_live");
         fs::create_dir_all(&project_dir).unwrap();
-        fs::write(project_dir.join(CREATE_LOCK_FILE), "other").unwrap();
+        let token = acquire_create_lock(&project_dir).unwrap();
 
         let err = open_or_create_demo(&project_dir).unwrap_err();
         assert!(err.contains("already in progress"));
         assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
 
+        release_create_lock(&project_dir, &token);
         let _ = fs::remove_dir_all(&project_dir);
     }
 
     #[test]
-    fn demo_open_refuses_a_stale_unmarked_lock_folder() {
-        let project_dir = demo_test_dir("lock_stale");
+    fn demo_open_refuses_an_unmarked_folder_with_a_leftover_lock() {
+        // A lock file left by a crashed run holds no OS lock, so it is not a
+        // live publish. The folder still has no demo marker, so it is refused.
+        let project_dir = demo_test_dir("lock_leftover");
         fs::create_dir_all(&project_dir).unwrap();
-        let lock_path = project_dir.join(CREATE_LOCK_FILE);
-        fs::write(&lock_path, "other").unwrap();
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(CREATE_LOCK_STALE_SECS + 5);
-        fs::File::options().write(true).open(&lock_path).unwrap().set_modified(old).unwrap();
+        fs::write(project_dir.join(CREATE_LOCK_FILE), "other").unwrap();
 
         let err = open_or_create_demo(&project_dir).unwrap_err();
         assert!(err.contains("not the Grimoire Demo"));
