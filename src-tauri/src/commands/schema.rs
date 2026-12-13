@@ -220,8 +220,14 @@ pub fn seed_vault_demo_data(connection: &Connection) -> CommandResult<()> {
     let drawer_id = format!("drawer_{}", timestamp_nanos());
     let item_id = format!("item_{}", timestamp_nanos());
 
-    connection.execute_batch(&format!(
-        r#"
+    // One transaction keeps the seed all-or-nothing. An interrupted run must
+    // not leave a lone wing that the next attempt would treat as complete.
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| format!("Could not start the demo seed: {error}"))?;
+    transaction
+        .execute_batch(&format!(
+            r#"
         INSERT INTO wings (id, name, description, sort_order, created_at, updated_at)
         VALUES ('{wing_id}', 'The Grimoire', 'Your writing vault', 0, '{now}', '{now}');
 
@@ -237,8 +243,11 @@ pub fn seed_vault_demo_data(connection: &Connection) -> CommandResult<()> {
         INSERT INTO items (id, drawer_id, title, item_type, content, plain_text, word_count, source_kind, sort_order, created_at, updated_at)
         VALUES ('{item_id}', '{drawer_id}', 'Chapter 1', 'chapter', 'Begin your story here...', 'Begin your story here...', 5, 'manual', 0, '{now}', '{now}');
         "#,
-    ))
-    .map_err(|error| format!("Could not seed demo data: {error}"))?;
+        ))
+        .map_err(|error| format!("Could not seed demo data: {error}"))?;
+    transaction
+        .commit()
+        .map_err(|error| format!("Could not save demo data: {error}"))?;
 
     Ok(())
 }

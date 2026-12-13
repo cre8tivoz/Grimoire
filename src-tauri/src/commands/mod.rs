@@ -15,6 +15,7 @@ use crate::models::*;
 use rusqlite::{params, Connection};
 use std::{
     env, ffi::OsString, fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -172,12 +173,36 @@ pub fn read_metadata(project_dir: &Path) -> CommandResult<ProjectMetadata> {
 }
 
 pub fn write_metadata(metadata: &ProjectMetadata) -> CommandResult<()> {
-    let project_dir = PathBuf::from(&metadata.project_path);
+    write_metadata_at(Path::new(&metadata.project_path), metadata)
+}
+
+/// Write metadata into `project_dir`, even when `metadata.project_path` names
+/// the final folder before a staged publish renames it into place.
+pub fn write_metadata_at(project_dir: &Path, metadata: &ProjectMetadata) -> CommandResult<()> {
     let metadata_path = project_dir.join(METADATA_FILE);
     let raw = serde_json::to_string_pretty(metadata)
         .map_err(|error| format!("Could not serialize project metadata: {error}"))?;
-    fs::write(&metadata_path, raw)
-        .map_err(|error| format!("Could not write project metadata: {error}"))
+    // Write beside the target and rename it into place, so a reader never sees
+    // a truncated metadata file.
+    let temp_path = project_dir.join(format!(
+        "{METADATA_FILE}.tmp-{}",
+        crate::helpers::timestamp_nanos()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)
+        .map_err(|error| format!("Could not write project metadata: {error}"))?;
+    if let Err(error) = file.write_all(raw.as_bytes()) {
+        drop(file);
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("Could not write project metadata: {error}"));
+    }
+    drop(file);
+    fs::rename(&temp_path, &metadata_path).map_err(|error| {
+        let _ = fs::remove_file(&temp_path);
+        format!("Could not write project metadata: {error}")
+    })
 }
 
 pub fn initialise_database(
