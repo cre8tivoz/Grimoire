@@ -380,31 +380,71 @@ fn create_demo_atomically(project_dir: &std::path::Path) -> CommandResult<Projec
 
     let outcome = (|| {
         let metadata = build_staged_demo(&staging_dir, project_dir)?;
-        // Never replace an existing entry, including an empty folder another
-        // creator made. If it appeared during the build, let the ownership
-        // checks decide what it is. On Unix an empty destination can still be
-        // replaced in the instant after this check; such a folder holds no
-        // project data, and every non-empty collision is refused.
-        if fs::symlink_metadata(project_dir).is_ok() {
-            return open_existing_demo(project_dir);
-        }
-        match fs::rename(&staging_dir, project_dir) {
-            Ok(()) => Ok(metadata),
-            Err(error) => {
-                if fs::symlink_metadata(project_dir).is_ok() {
-                    open_existing_demo(project_dir)
-                } else {
-                    Err(format!(
-                        "Could not create the demo folder at {}: {error}",
-                        project_dir.display()
-                    ))
-                }
-            }
+        match publish_demo_dir(&staging_dir, project_dir)? {
+            DemoPublish::Published => Ok(metadata),
+            // An entry appeared at the final path. The ownership checks decide
+            // what it is: a demo that finished first is opened, and anything
+            // else is refused. Nothing is replaced.
+            DemoPublish::Occupied => open_existing_demo(project_dir),
         }
     })();
     // The staging folder is ours; it is gone after a successful rename.
     let _ = fs::remove_dir_all(&staging_dir);
     outcome
+}
+
+/// Result of moving a finished demo into its final name.
+enum DemoPublish {
+    Published,
+    Occupied,
+}
+
+/// Move the staging folder to the final path without ever replacing an entry
+/// that is already there.
+fn publish_demo_dir(
+    staging_dir: &std::path::Path,
+    project_dir: &std::path::Path,
+) -> CommandResult<DemoPublish> {
+    // Never replace an existing entry, including an empty folder another
+    // creator made. If it appeared during the build, let the ownership checks
+    // decide what it is.
+    if fs::symlink_metadata(project_dir).is_ok() {
+        return Ok(DemoPublish::Occupied);
+    }
+    // On Unix, rename replaces an empty directory. Claim the name with an
+    // exclusive create first (#109): the claim fails if any entry appeared
+    // after the check, so the rename only ever replaces our own empty claim.
+    // Windows rename cannot replace a directory, so it refuses by itself.
+    #[cfg(unix)]
+    match fs::create_dir(project_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Ok(DemoPublish::Occupied);
+        }
+        Err(error) => {
+            return Err(format!(
+                "Could not create the demo folder at {}: {error}",
+                project_dir.display()
+            ));
+        }
+    }
+    match fs::rename(staging_dir, project_dir) {
+        Ok(()) => Ok(DemoPublish::Published),
+        Err(error) => {
+            // The claim is ours and empty. Remove it so a failed publish
+            // leaves no folder behind.
+            #[cfg(unix)]
+            let _ = fs::remove_dir(project_dir);
+            if fs::symlink_metadata(project_dir).is_ok() {
+                Ok(DemoPublish::Occupied)
+            } else {
+                Err(format!(
+                    "Could not create the demo folder at {}: {error}",
+                    project_dir.display()
+                ))
+            }
+        }
+    }
 }
 
 /// Point the staged metadata at the final folder before it moves there.
@@ -636,6 +676,67 @@ mod tests {
             "grimoire_demo_{label}_test_{}.grimoire",
             crate::helpers::timestamp_nanos()
         ))
+    }
+
+    fn demo_staging_dir(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "{DEMO_STAGING_PREFIX}{label}_{}",
+            crate::helpers::timestamp_nanos()
+        ))
+    }
+
+    #[test]
+    fn demo_publish_moves_a_fresh_staging_folder() {
+        let project_dir = demo_test_dir("publish_fresh");
+        let staging_dir = demo_staging_dir("publish_fresh");
+        fs::create_dir_all(&staging_dir).unwrap();
+        fs::write(staging_dir.join(DEMO_MARKER_FILE), "demo").unwrap();
+
+        let outcome = publish_demo_dir(&staging_dir, &project_dir).unwrap();
+        assert!(matches!(outcome, DemoPublish::Published));
+        assert!(project_dir.join(DEMO_MARKER_FILE).is_file());
+        assert!(!staging_dir.exists());
+
+        let _ = fs::remove_dir_all(&project_dir);
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+
+    #[test]
+    fn demo_publish_keeps_a_populated_folder() {
+        let project_dir = demo_test_dir("publish_populated");
+        let staging_dir = demo_staging_dir("publish_populated");
+        fs::create_dir_all(&staging_dir).unwrap();
+        fs::write(staging_dir.join(DEMO_MARKER_FILE), "demo").unwrap();
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::write(project_dir.join("notes.txt"), "user notes").unwrap();
+
+        let outcome = publish_demo_dir(&staging_dir, &project_dir).unwrap();
+        assert!(matches!(outcome, DemoPublish::Occupied));
+        assert!(project_dir.join("notes.txt").is_file());
+        assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
+
+        let _ = fs::remove_dir_all(&project_dir);
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn demo_publish_keeps_an_empty_folder() {
+        // Unix rename replaces an empty directory, so the publish must claim
+        // the name first and refuse a folder that is already there (#109).
+        let project_dir = demo_test_dir("publish_empty");
+        let staging_dir = demo_staging_dir("publish_empty");
+        fs::create_dir_all(&staging_dir).unwrap();
+        fs::write(staging_dir.join(DEMO_MARKER_FILE), "demo").unwrap();
+        fs::create_dir_all(&project_dir).unwrap();
+
+        let outcome = publish_demo_dir(&staging_dir, &project_dir).unwrap();
+        assert!(matches!(outcome, DemoPublish::Occupied));
+        assert!(folder_is_empty(&project_dir));
+        assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
+
+        let _ = fs::remove_dir_all(&project_dir);
+        let _ = fs::remove_dir_all(&staging_dir);
     }
 
     #[test]
