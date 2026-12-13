@@ -79,20 +79,20 @@ pub fn project_create(request: ProjectCreateRequest) -> CommandResult<ProjectMet
         }
     }
 
-    let lock_token = acquire_create_lock(&project_dir)?;
+    acquire_create_lock(&project_dir)?;
     // A creator that finished between the check above and this claim owns the
     // folder; reject instead of returning its project as the new one.
     if super::has_project_metadata(&project_dir) {
-        release_create_lock(&project_dir, &lock_token);
+        release_create_lock(&project_dir);
         return Err(existing_project_error(&project_dir));
     }
     if is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
-        release_create_lock(&project_dir, &lock_token);
+        release_create_lock(&project_dir);
         return Err(demo_reserved_error(&project_dir));
     }
     let outcome = super::load_or_create_metadata(&project_dir, &request.name)
         .and_then(|metadata| super::initialise_database(&metadata, false));
-    release_create_lock(&project_dir, &lock_token);
+    release_create_lock(&project_dir);
     outcome
 }
 
@@ -224,17 +224,19 @@ fn lock_is_held(lock_path: &std::path::Path) -> bool {
 /// it runs — a pause, a slow disk or a debugger cannot hand the folder to a
 /// second creator. A file left by a crashed run is not locked, so the next
 /// attempt takes it over at once and creation stays retryable (issue #108).
-fn acquire_create_lock(project_dir: &std::path::Path) -> CommandResult<String> {
+///
+/// The file holds no data and is never written. The OS lock is the whole claim,
+/// so no path exists for a planted link to truncate a file through (#116).
+fn acquire_create_lock(project_dir: &std::path::Path) -> CommandResult<()> {
     let lock_path = project_dir.join(CREATE_LOCK_FILE);
-    let token = format!("{}-{}", std::process::id(), crate::helpers::timestamp_nanos());
     let start_error = |error: std::io::Error| {
         format!(
             "Could not start project creation at {}: {error}",
             project_dir.display()
         )
     };
-    // Never follow a link. A planted .creating.lock could point at another
-    // writable file, and the token write would truncate that file instead.
+    // Never follow a link. A planted .creating.lock is another file, and the
+    // claim must not open or lock it.
     match fs::symlink_metadata(&lock_path) {
         Ok(metadata) if metadata.file_type().is_file() => {}
         Ok(_) => {
@@ -246,15 +248,13 @@ fn acquire_create_lock(project_dir: &std::path::Path) -> CommandResult<String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(start_error(error)),
     }
-    // truncate(false): the file is cleared only after the lock is held, never
-    // on open, so a failed claim cannot wipe a file first.
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(start_error)?;
+    // truncate(false): never clear the file on open, so a failed claim cannot
+    // wipe a file first.
+    let file = open_create_lock(&lock_path).map_err(start_error)?;
+    // The check above runs before the open. Bind the handle to the path so a
+    // file swapped in between is not locked as ours (#116).
+    #[cfg(unix)]
+    verify_create_lock(project_dir, &lock_path, &file)?;
     match file.try_lock_exclusive() {
         Ok(()) => {}
         Err(error) if is_lock_contention(&error) => {
@@ -262,29 +262,63 @@ fn acquire_create_lock(project_dir: &std::path::Path) -> CommandResult<String> {
         }
         Err(error) => return Err(start_error(error)),
     }
-    // The token names the claim for debugging. The OS lock is what fences
-    // writers, because a token check alone cannot stop a second creator.
-    if let Err(error) = file.set_len(0).and_then(|()| file.write_all(token.as_bytes())) {
-        return Err(start_error(error));
-    }
     with_held_locks(|locks| {
         locks.insert(project_dir.to_path_buf(), file);
     });
-    Ok(token)
+    Ok(())
 }
 
-fn release_create_lock(project_dir: &std::path::Path, _token: &str) {
-    // Clear our own token through the handle we still own, then drop the handle
-    // to release the OS lock. Nothing here writes through the path, so a file
-    // swapped in at that path cannot be truncated by this call.
+fn open_create_lock(lock_path: &std::path::Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    // O_NOFOLLOW keeps the open safe when a link appears after the check.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(lock_path)
+}
+
+/// The handle must be the object the path names, and the file must have one
+/// name only. A hard link carries no link flag, so it passes the regular-file
+/// check; comparing the opened file with the path, and refusing a second link,
+/// is what keeps the claim off a file Grimoire does not own (#116).
+#[cfg(unix)]
+fn verify_create_lock(
+    project_dir: &std::path::Path,
+    lock_path: &std::path::Path,
+    file: &fs::File,
+) -> CommandResult<()> {
+    use std::os::unix::fs::MetadataExt;
+    let changed = || {
+        format!(
+            "Could not start project creation at {}: the lock file changed while it was opened.",
+            project_dir.display()
+        )
+    };
+    let named = fs::symlink_metadata(lock_path).map_err(|_| changed())?;
+    let opened = file.metadata().map_err(|_| changed())?;
+    if !named.file_type().is_file() || opened.dev() != named.dev() || opened.ino() != named.ino() {
+        return Err(changed());
+    }
+    if opened.nlink() != 1 {
+        return Err(format!(
+            "Could not start project creation at {}: the lock file has more than one link.",
+            project_dir.display()
+        ));
+    }
+    Ok(())
+}
+
+fn release_create_lock(project_dir: &std::path::Path) {
+    // Drop the handle to release the OS lock. Nothing here writes through the
+    // path, so a file swapped in at that path cannot be truncated.
     //
     // The file itself stays. A removed file can be replaced while an acquirer
     // still holds the old one open, and then two creators lock two different
     // files at the same path; a stable file cannot do that (PR #113 reviews).
-    let held = with_held_locks(|locks| locks.remove(project_dir));
-    if let Some(file) = held {
-        let _ = file.set_len(0);
-    }
+    let _ = with_held_locks(|locks| locks.remove(project_dir));
 }
 
 /// Load Demo keeps its project in the app data folder, never in the projects
@@ -612,7 +646,7 @@ mod tests {
         let project_dir = temp_dir.join("Busy.grimoire");
         fs::create_dir_all(&project_dir).unwrap();
         // A live creator holds the OS lock. A plain file does not count (#108).
-        let token = acquire_create_lock(&project_dir).unwrap();
+        acquire_create_lock(&project_dir).unwrap();
 
         let request = ProjectCreateRequest {
             name: "Busy".to_string(),
@@ -621,7 +655,7 @@ mod tests {
         let err = project_create(request).unwrap_err();
         assert!(err.contains("already in progress"));
 
-        release_create_lock(&project_dir, &token);
+        release_create_lock(&project_dir);
         let _ = fs::remove_dir_all(&temp_dir);
     }
 
@@ -635,7 +669,7 @@ mod tests {
         ));
         let project_dir = temp_dir.join("Slow.grimoire");
         fs::create_dir_all(&project_dir).unwrap();
-        let token = acquire_create_lock(&project_dir).unwrap();
+        acquire_create_lock(&project_dir).unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
         fs::File::options()
             .write(true)
@@ -651,15 +685,15 @@ mod tests {
         let err = project_create(request).unwrap_err();
         assert!(err.contains("already in progress"));
 
-        release_create_lock(&project_dir, &token);
+        release_create_lock(&project_dir);
         let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[cfg(unix)]
     #[test]
     fn project_create_refuses_a_symlinked_lock_file() {
-        // A planted link must not be followed, or the token write would
-        // truncate the file it points at.
+        // A planted link must not be followed. The claim must never open or
+        // lock the file it points at (#116).
         let temp_dir = std::env::temp_dir().join(format!(
             "grimoire_create_symlink_lock_test_{}",
             crate::helpers::timestamp_nanos()
@@ -677,6 +711,51 @@ mod tests {
         let _ = fs::remove_dir_all(&temp_dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn project_create_refuses_a_hard_linked_lock_file() {
+        // A hard link has no link flag, so it passes the regular-file check.
+        // The claim must refuse it, and the linked file must stay unchanged
+        // (#116).
+        let temp_dir = std::env::temp_dir().join(format!(
+            "grimoire_create_hardlink_lock_test_{}",
+            crate::helpers::timestamp_nanos()
+        ));
+        let project_dir = temp_dir.join("Hard.grimoire");
+        fs::create_dir_all(&project_dir).unwrap();
+        let target = temp_dir.join("notes.txt");
+        fs::write(&target, "user notes").unwrap();
+        fs::hard_link(&target, project_dir.join(CREATE_LOCK_FILE)).unwrap();
+
+        let err = acquire_create_lock(&project_dir).unwrap_err();
+        assert!(err.contains("more than one link"), "unexpected error: {err}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "user notes");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn a_claim_never_writes_to_the_lock_file() {
+        // The OS lock is the claim. A write through this path would be the
+        // one thing a planted link could capture, so a leftover token stays as
+        // it is (#116).
+        let temp_dir = std::env::temp_dir().join(format!(
+            "grimoire_create_lock_quiet_test_{}",
+            crate::helpers::timestamp_nanos()
+        ));
+        let project_dir = temp_dir.join("Quiet.grimoire");
+        fs::create_dir_all(&project_dir).unwrap();
+        let lock_path = project_dir.join(CREATE_LOCK_FILE);
+        fs::write(&lock_path, "legacy token").unwrap();
+
+        acquire_create_lock(&project_dir).unwrap();
+        assert_eq!(fs::read_to_string(&lock_path).unwrap(), "legacy token");
+        release_create_lock(&project_dir);
+        assert_eq!(fs::read_to_string(&lock_path).unwrap(), "legacy token");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
     #[test]
     fn a_release_keeps_the_lock_file_for_the_next_creator() {
         // The file must keep its identity across claims, or a paused acquirer
@@ -688,12 +767,12 @@ mod tests {
         let project_dir = temp_dir.join("Stable.grimoire");
         fs::create_dir_all(&project_dir).unwrap();
 
-        let first = acquire_create_lock(&project_dir).unwrap();
-        release_create_lock(&project_dir, &first);
+        acquire_create_lock(&project_dir).unwrap();
+        release_create_lock(&project_dir);
         assert!(is_regular_file(&project_dir.join(CREATE_LOCK_FILE)));
 
-        let second = acquire_create_lock(&project_dir).unwrap();
-        release_create_lock(&project_dir, &second);
+        acquire_create_lock(&project_dir).unwrap();
+        release_create_lock(&project_dir);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
@@ -707,12 +786,11 @@ mod tests {
         let project_dir = temp_dir.join("Retry.grimoire");
         fs::create_dir_all(&project_dir).unwrap();
 
-        let first = acquire_create_lock(&project_dir).unwrap();
-        release_create_lock(&project_dir, &first);
+        acquire_create_lock(&project_dir).unwrap();
+        release_create_lock(&project_dir);
         // No stale timeout to wait out: the file is unlocked, so it is free.
-        let second = acquire_create_lock(&project_dir).unwrap();
-        assert_ne!(first, second);
-        release_create_lock(&project_dir, &second);
+        acquire_create_lock(&project_dir).unwrap();
+        release_create_lock(&project_dir);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
@@ -938,13 +1016,13 @@ mod tests {
     fn demo_open_reports_a_live_publish_as_busy() {
         let project_dir = demo_test_dir("lock_live");
         fs::create_dir_all(&project_dir).unwrap();
-        let token = acquire_create_lock(&project_dir).unwrap();
+        acquire_create_lock(&project_dir).unwrap();
 
         let err = open_or_create_demo(&project_dir).unwrap_err();
         assert!(err.contains("already in progress"));
         assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
 
-        release_create_lock(&project_dir, &token);
+        release_create_lock(&project_dir);
         let _ = fs::remove_dir_all(&project_dir);
     }
 
