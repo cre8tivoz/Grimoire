@@ -427,8 +427,10 @@ export function App() {
     // the archived row and hold the window open, so drop it instead (#118). An
     // edit that differs is still recorded: it must not be lost.
     if (!dirty && archivingIdsRef.current.has(activeItem.id)) {
+      // The copy needs no write. Keep the dirty mark while a claimed write can
+      // still land, so a stored-copy load does not run behind it.
       pendingSavesRef.current.delete(key);
-      dirtyItemsRef.current.delete(key);
+      if (!isSaveClaimed(key)) dirtyItemsRef.current.delete(key);
       return;
     }
     // A write for this item is queued behind another item. Text that matches the
