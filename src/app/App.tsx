@@ -31,6 +31,11 @@ type TauriState = "checking" | "awake" | "browser";
 type SaveState = "idle" | "editing" | "saving" | "saved" | "failed" | "preview";
 type AppView = "picker" | "workspace";
 type LeftTab = "vault" | "plan";
+/** An edit that is not written to the database yet. */
+type PendingSave = { itemId: string; projectPath: string; title: string; content: string };
+
+/** Wait after the last keystroke before the autosave write. */
+const AUTOSAVE_DELAY_MS = 850;
 
 // ── Helpers ──
 function countWords(text?: string | null) {
@@ -102,6 +107,16 @@ export function App() {
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const lastSavedRef = useRef({ itemId: "", title: "", content: "" });
+  /** The item the editor shows now. Read after an await to detect a switch. */
+  const editorItemIdRef = useRef("");
+  /** Latest editor values, set before React re-renders. */
+  const editorValuesRef = useRef({ title: "", content: "" });
+  /** The edit that is not written yet. Every flush point writes it first. */
+  const pendingSaveRef = useRef<PendingSave | null>(null);
+  /** Writes run one at a time, in order. */
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  /** Number of writes that are not finished yet. */
+  const writesInFlightRef = useRef(0);
 
   // Search
   const [searchQuery, setSearchQuery] = useState("");
@@ -150,8 +165,61 @@ export function App() {
     }
   }, [project, activeItemId]);
 
+  // ── Saving ──
+  // Autosave waits, so a switch or a close can arrive while an edit is still
+  // only in memory. pendingSaveRef holds that edit, and every flush point runs
+  // it before it moves on.
+  const writePendingSave = useCallback(async (pending: PendingSave) => {
+    // The editor can move to another item or project while the write runs. The
+    // write still belongs to the old one, but "Saving…", "Saved" and the tree
+    // now belong to the new one, so leave them alone.
+    const stillInEditor = () =>
+      editorItemIdRef.current === pending.itemId && activeProjectPathRef.current === pending.projectPath;
+    writesInFlightRef.current += 1;
+    if (stillInEditor()) setSaveState("saving");
+    try {
+      const saved = await updateVaultItem(pending.projectPath, pending.itemId, pending.title, pending.content);
+      if (!stillInEditor()) return;
+      lastSavedRef.current = { itemId: saved.id, title: saved.title, content: saved.content };
+      setSaveError(null);
+      const values = editorValuesRef.current;
+      setSaveState(
+        values.title === saved.title && values.content === saved.content ? "saved" : "editing",
+      );
+      await refreshTree();
+    } catch (error) {
+      // Keep the edit so the next flush point can try it again.
+      if (!pendingSaveRef.current) pendingSaveRef.current = pending;
+      if (!stillInEditor()) return;
+      setSaveError(describeError(error));
+      setSaveState("failed");
+    } finally {
+      writesInFlightRef.current -= 1;
+    }
+  }, [refreshTree]);
+
+  /** Writes the pending edit now. Writes run one at a time, in order. */
+  const flushAutosave = useCallback(() => {
+    const pending = pendingSaveRef.current;
+    if (!pending) return Promise.resolve();
+    pendingSaveRef.current = null;
+    const next = saveChainRef.current.then(
+      () => writePendingSave(pending),
+      () => writePendingSave(pending),
+    );
+    saveChainRef.current = next.catch(() => {});
+    return next;
+  }, [writePendingSave]);
+
+  /** Switch the editor to another item, after the pending edit is claimed. */
+  const selectItem = useCallback((itemId: string) => {
+    void flushAutosave();
+    setActiveItemId(itemId);
+  }, [flushAutosave]);
+
   // Load project into workspace
   const loadProjectIntoWorkspace = useCallback(async (metadata: ProjectMetadata) => {
+    void flushAutosave();
     setProject(metadata);
     setView("workspace");
     recordRecentProject(metadata);
@@ -162,7 +230,7 @@ export function App() {
       const first = flattenVaultItems(tree)[0];
       if (first) setActiveItemId(first.id);
     } catch { /* empty project */ }
-  }, []);
+  }, [flushAutosave]);
 
   // Boot
   useEffect(() => {
@@ -194,11 +262,16 @@ export function App() {
     const currentProject = project;
     let cancelled = false;
     async function load() {
+      // A pending edit means the newest text is still in memory. Reloading the
+      // same item now would replace it with the older stored copy.
+      if (pendingSaveRef.current?.itemId === activeItem.id) return;
       try {
         const item = currentProject && tauriState === "awake"
           ? await getVaultItem(currentProject.projectPath, activeItem.id)
           : fallbackDetail(activeItem);
         if (cancelled) return;
+        editorItemIdRef.current = item.id;
+        editorValuesRef.current = { title: item.title ?? "", content: item.content ?? "" };
         setLoadedItemId(item.id);
         setEditorTitle(item.title ?? "");
         setEditorContent(item.content ?? "");
@@ -208,6 +281,8 @@ export function App() {
       } catch {
         if (cancelled) return;
         const fb = fallbackDetail(activeItem);
+        editorItemIdRef.current = fb.id;
+        editorValuesRef.current = { title: fb.title ?? "", content: fb.content ?? "" };
         setLoadedItemId(fb.id);
         setEditorTitle(fb.title ?? "");
         setEditorContent(fb.content ?? "");
@@ -219,32 +294,60 @@ export function App() {
     return () => { cancelled = true; };
   }, [activeItem, project, tauriState]);
 
-  // Autosave
+  // Autosave: record the edit, then write it after a pause.
   useEffect(() => {
-    if (!project || !activeItem || loadedItemId !== activeItem.id || saveState !== "editing") return;
+    if (!project || !activeItem || loadedItemId !== activeItem.id) return;
     const lastSaved = lastSavedRef.current;
-    if (lastSaved.itemId === activeItem.id && lastSaved.title === editorTitle && lastSaved.content === editorContent) {
-      setSaveState("saved");
+    const dirty = !(
+      lastSaved.itemId === activeItem.id &&
+      lastSaved.title === editorTitle &&
+      lastSaved.content === editorContent
+    );
+    pendingSaveRef.current = dirty
+      ? { itemId: activeItem.id, projectPath: project.projectPath, title: editorTitle, content: editorContent }
+      : null;
+    if (!dirty) {
+      setSaveState((prev) => (prev === "editing" ? "saved" : prev));
       return;
     }
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      try {
-        setSaveState("saving");
-        const saved = await updateVaultItem(project.projectPath, activeItem.id, editorTitle, editorContent);
-        if (cancelled) return;
-        lastSavedRef.current = { itemId: saved.id, title: saved.title, content: saved.content };
-        setSaveError(null);
-        setSaveState("saved");
-        await refreshTree(saved.id);
-      } catch (err) {
-        if (cancelled) return;
-        setSaveError(describeError(err));
-        setSaveState("failed");
-      }
-    }, 850);
-    return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [activeItem, editorContent, editorTitle, loadedItemId, project, refreshTree, saveState]);
+    // A failed write is not retried on a timer: the error stays visible and the
+    // edit is kept for the next switch or close.
+    if (saveState === "failed") return;
+    if (saveState !== "editing") setSaveState("editing");
+    // A write that is still running re-runs this effect when it lands. It must
+    // not also start a timer here.
+    if (writesInFlightRef.current > 0) return;
+    const timer = window.setTimeout(() => { void flushAutosave(); }, AUTOSAVE_DELAY_MS);
+    return () => { window.clearTimeout(timer); };
+  }, [activeItem, editorContent, editorTitle, flushAutosave, loadedItemId, project, saveState]);
+
+  // Close the window only after the last edit is written.
+  useEffect(() => {
+    if (tauriState !== "awake") return;
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    (async () => {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const appWindow = getCurrentWindow();
+      const stop = await appWindow.onCloseRequested(async (event) => {
+        // Nothing to write: let the window close on its own.
+        if (!pendingSaveRef.current && writesInFlightRef.current === 0) return;
+        event.preventDefault();
+        await flushAutosave();
+        try {
+          await appWindow.destroy();
+        } catch (error) {
+          // The edit is safe. The window stays open so the writer can close it again.
+          console.error("[Grimoire] window close failed:", error);
+        }
+      });
+      if (disposed) stop();
+      else unlisten = stop;
+    })().catch((error) => {
+      console.error("[Grimoire] close handler registration failed:", error);
+    });
+    return () => { disposed = true; unlisten?.(); };
+  }, [flushAutosave, tauriState]);
 
   // Project handlers
   const handleCreateProject = useCallback(async (name: string, parentDir?: string) => {
@@ -340,10 +443,10 @@ export function App() {
       }
       setVaultTree(response.tree);
       if (nodeType !== "item") setExpandedNodeIds(prev => new Set([...prev, response.id]));
-      if (nodeType === "item") setActiveItemId(response.id);
+      if (nodeType === "item") selectItem(response.id);
       showToast(`Created ${nodeType}: ${name}`);
     } catch (err) { showToast(describeError(err)); }
-  }, [project, tauriState, showToast, askText]);
+  }, [project, tauriState, showToast, askText, selectItem]);
 
   // Archive item (for VaultTree)
   const handleArchiveItem = useCallback(async (itemId: string) => {
@@ -353,11 +456,11 @@ export function App() {
       setVaultTree(tree);
       if (activeItem?.id === itemId) {
         const items = flattenVaultItems(tree);
-        setActiveItemId(items[0]?.id ?? "");
+        selectItem(items[0]?.id ?? "");
       }
       showToast("Item archived");
     } catch (err) { showToast(describeError(err)); }
-  }, [project, tauriState, activeItem, showToast]);
+  }, [project, tauriState, activeItem, showToast, selectItem]);
 
   // Create node (for VaultTree — accepts parentId)
   const handleCreateVaultNode = useCallback(async (nodeType: "wing" | "hall" | "room" | "drawer" | "item", parentId?: string) => {
@@ -388,10 +491,10 @@ export function App() {
       }
       setVaultTree(response.tree);
       if (nodeType !== "item") setExpandedNodeIds(prev => new Set([...prev, response.id]));
-      if (nodeType === "item") setActiveItemId(response.id);
+      if (nodeType === "item") selectItem(response.id);
       showToast(`Created ${nodeType}: ${name}`);
     } catch (err) { showToast(describeError(err)); }
-  }, [project, tauriState, showToast, askText]);
+  }, [project, tauriState, showToast, askText, selectItem]);
 
   // Export item
   const handleExportItem = useCallback(async () => {
@@ -402,18 +505,32 @@ export function App() {
     } catch (err) { showToast(describeError(err)); }
   }, [project, activeItem, tauriState, showToast]);
 
+  /** Holds an edit from the keystroke itself, before React runs the effect. */
+  const recordPendingEdit = useCallback((values: { title: string; content: string }) => {
+    const itemId = editorItemIdRef.current;
+    const projectPath = project?.projectPath;
+    if (!itemId || !projectPath) return;
+    pendingSaveRef.current = { itemId, projectPath, ...values };
+  }, [project]);
+
   // Title/content changes
   const handleTitleChange = useCallback((v: string) => {
     setEditorTitle(v);
-    if (canUseNative) { setSaveState("editing"); setSaveError(null); }
-    else setSaveState("preview");
-  }, [canUseNative]);
+    editorValuesRef.current = { ...editorValuesRef.current, title: v };
+    if (canUseNative) {
+      recordPendingEdit({ title: v, content: editorContent });
+      setSaveState("editing"); setSaveError(null);
+    } else setSaveState("preview");
+  }, [canUseNative, editorContent, recordPendingEdit]);
 
   const handleContentChange = useCallback((v: string) => {
     setEditorContent(v);
-    if (canUseNative) { setSaveState("editing"); setSaveError(null); }
-    else setSaveState("preview");
-  }, [canUseNative]);
+    editorValuesRef.current = { ...editorValuesRef.current, content: v };
+    if (canUseNative) {
+      recordPendingEdit({ title: editorTitle, content: v });
+      setSaveState("editing"); setSaveError(null);
+    } else setSaveState("preview");
+  }, [canUseNative, editorTitle, recordPendingEdit]);
 
   // Toggle node
   const toggleNode = useCallback((nodeId: string) => {
@@ -439,7 +556,7 @@ export function App() {
       score: 0,
       confidence: "high" as const,
     })),
-    setActiveItemId,
+    selectItem,
     (text) => setEditorContent(prev => prev + "\n\n" + text),
     showToast,
   );
@@ -706,7 +823,7 @@ export function App() {
                     onArchiveItem={handleArchiveItem}
                     onCreateNode={handleCreateVaultNode}
                     onToggle={toggleNode}
-                    onSelectItem={setActiveItemId}
+                    onSelectItem={selectItem}
                   />
                 </div>
               ) : (
@@ -715,7 +832,7 @@ export function App() {
                     projectPath={project.projectPath}
                     vaultItems={vaultFlatItems}
                     showToast={showToast}
-                    onOpenLinkedItem={(itemId) => { setActiveItemId(itemId); setLeftTab("vault"); }}
+                    onOpenLinkedItem={(itemId) => { selectItem(itemId); setLeftTab("vault"); }}
                     providers={coWriter.providers}
                     activeProvider={coWriter.activeProvider}
                     providerSettings={coWriter.activeProviderSettings}
