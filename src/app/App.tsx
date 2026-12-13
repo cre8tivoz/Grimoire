@@ -116,6 +116,10 @@ export function App() {
   const editorItemIdRef = useRef("");
   /** Latest editor values, set before React re-renders. */
   const editorValuesRef = useRef({ title: "", content: "" });
+  /** Item key whose stored copy the editor shows now. */
+  const loadedKeyRef = useRef("");
+  /** Item keys whose load was skipped for an edit that is still in memory. */
+  const skippedLoadsRef = useRef(new Set<string>());
   /** Edits that are not written yet, one per item. Every flush point writes them. */
   const pendingSavesRef = useRef(new Map<string, PendingSave>());
   /** Items with an edit that is not confirmed saved: pending, queued or running. */
@@ -328,19 +332,25 @@ export function App() {
   useEffect(() => {
     if (!activeItem) return;
     const currentProject = project;
+    const itemKey = pendingSaveKey(activeItem.id, currentProject?.projectPath ?? "");
+    // A pending edit means the newest text is still in memory. Reloading the
+    // same item now would put the older stored copy back. Remember the skipped
+    // load: the write that settles the edit bumps saveEpoch, and this effect
+    // runs again. If the write fails, the edit stays dirty and stays skipped.
+    if (dirtyItemsRef.current.has(itemKey)) {
+      skippedLoadsRef.current.add(itemKey);
+      return;
+    }
+    // The editor already shows this item's stored copy.
+    if (loadedKeyRef.current === itemKey && !skippedLoadsRef.current.delete(itemKey)) return;
     let cancelled = false;
     async function load() {
-      // A pending edit means the newest text is still in memory. Reloading the
-      // same item now would replace it with the older stored copy.
-      if (
-        currentProject &&
-        dirtyItemsRef.current.has(pendingSaveKey(activeItem.id, currentProject.projectPath))
-      ) return;
       try {
         const item = currentProject && tauriState === "awake"
           ? await getVaultItem(currentProject.projectPath, activeItem.id)
           : fallbackDetail(activeItem);
         if (cancelled) return;
+        loadedKeyRef.current = itemKey;
         editorItemIdRef.current = item.id;
         editorValuesRef.current = { title: item.title ?? "", content: item.content ?? "" };
         setLoadedItemId(item.id);
@@ -351,6 +361,7 @@ export function App() {
         lastSavedRef.current = { itemId: item.id, title: item.title, content: item.content };
       } catch {
         if (cancelled) return;
+        loadedKeyRef.current = itemKey;
         const fb = fallbackDetail(activeItem);
         editorItemIdRef.current = fb.id;
         editorValuesRef.current = { title: fb.title ?? "", content: fb.content ?? "" };
@@ -363,7 +374,7 @@ export function App() {
     }
     load();
     return () => { cancelled = true; };
-  }, [activeItem, project, tauriState]);
+  }, [activeItem, project, saveEpoch, tauriState]);
 
   // Autosave: record the edit, then write it after a pause.
   useEffect(() => {
@@ -654,7 +665,10 @@ export function App() {
       confidence: "high" as const,
     })),
     selectItem,
-    (text) => setEditorContent(prev => prev + "\n\n" + text),
+    // Take the newest text from the ref, so an insertion cannot land on a stale
+    // render. This records the edit the same way a keystroke does: a switch or
+    // a close that follows still writes it, even during a running save.
+    (text) => handleContentChange(editorValuesRef.current.content + "\n\n" + text),
     showToast,
   );
 
