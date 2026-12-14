@@ -357,13 +357,15 @@ export function App() {
   const loadProjectIntoWorkspace = useCallback(async (
     metadata: ProjectMetadata,
     options?: { strict?: boolean; restoreItemId?: string; requestId?: number },
-  ) => {
+  ): Promise<boolean> => {
     // Two opens can overlap: a manual choice and the launch restore. A newer
     // open wins, so a slow metadata or tree read cannot replace the project the
     // writer just chose (#138 review). A caller claims before its first await
     // and passes the claim here; an internal reload claims here.
+    // True means this call published the workspace; false means a newer open
+    // owns the screen. A caller that reports success must check it.
     const requestId = options?.requestId ?? beginProjectOpen();
-    if (openRequestRef.current !== requestId) return;
+    if (openRequestRef.current !== requestId) return false;
     // The editor must read the database behind this open, even when the path
     // and selected item did not change (recovery, restore).
     loadedKeyRef.current = "";
@@ -376,11 +378,11 @@ export function App() {
       tree = await loadVaultTree(metadata.projectPath);
     } catch (error) {
       // A newer open owns the screen now: its result is the one on show.
-      if (openRequestRef.current !== requestId) return;
+      if (openRequestRef.current !== requestId) return false;
       // A project with no tree is valid. A strict caller needs the reason.
       if (options?.strict) throw error;
     }
-    if (openRequestRef.current !== requestId) return;
+    if (openRequestRef.current !== requestId) return false;
     setProject(metadata);
     setView("workspace");
     // A project opened, so any failure note from the last launch is stale.
@@ -398,7 +400,7 @@ export function App() {
     void createSessionBackup(metadata.projectPath).catch((error) => {
       console.warn("[Grimoire] session backup failed:", error);
     });
-    if (!tree) return;
+    if (!tree) return true;
     setVaultTree(tree);
     const items = flattenVaultItems(tree);
     // Reopen the item the writer left off at, when it still exists (#138).
@@ -418,6 +420,7 @@ export function App() {
       setSaveState("idle");
       setSaveError(null);
     }
+    return true;
   }, [beginProjectOpen, flushAutosave]);
 
   /** Flush the last edits, then drop their queued state: a restore replaces them. */
@@ -435,6 +438,21 @@ export function App() {
     writesFailedRef.current = false;
   }, [flushAutosave]);
 
+  /** Drops the workspace copy: the database behind it does not match the tree. */
+  const clearWorkspaceView = useCallback(() => {
+    setVaultTree({ itemCount: 0, wings: [] });
+    setActiveItemId("");
+    setLoadedItemId("");
+    loadedKeyRef.current = "";
+    editorItemIdRef.current = "";
+    editorValuesRef.current = { title: "", content: "" };
+    lastSavedRef.current = { itemId: "", title: "", content: "" };
+    setEditorTitle("");
+    setEditorContent("");
+    setSaveState("idle");
+    setSaveError(null);
+  }, []);
+
   /** Reload the project from the restored database. */
   const handleProjectRestored = useCallback(async () => {
     const restoredProject = project;
@@ -449,7 +467,17 @@ export function App() {
     setDataReloadToken((token) => token + 1);
     setSettingsOpen(false);
     try {
-      await loadProjectIntoWorkspace(restoredProject, { strict: true });
+      const published = await loadProjectIntoWorkspace(restoredProject, { strict: true });
+      if (!published) {
+        // A newer open took the screen while the repaired tree was read. If it
+        // is this same project, the tree on show predates the restore: drop it
+        // rather than let stale item ids take edits.
+        if (activeProjectPathRef.current === restoredProject.projectPath) {
+          clearWorkspaceView();
+        }
+        showToast("Backup restored. Open the project to see it.");
+        return;
+      }
       if (activeProjectPathRef.current !== restoredProject.projectPath) {
         showToast("Backup restored. Open the project to see it.");
         return;
@@ -459,20 +487,10 @@ export function App() {
       console.error("[Grimoire] restored project reload failed:", error);
       // The database on disk is restored, but the old tree is not evidence of
       // what it now holds. Clear it rather than show stale or demo data.
-      setVaultTree({ itemCount: 0, wings: [] });
-      setActiveItemId("");
-      setLoadedItemId("");
-      loadedKeyRef.current = "";
-      editorItemIdRef.current = "";
-      editorValuesRef.current = { title: "", content: "" };
-      lastSavedRef.current = { itemId: "", title: "", content: "" };
-      setEditorTitle("");
-      setEditorContent("");
-      setSaveState("idle");
-      setSaveError(null);
+      clearWorkspaceView();
       showToast(`Backup restored, but the workspace did not reload: ${describeError(error)}`);
     }
-  }, [loadProjectIntoWorkspace, project, showToast]);
+  }, [clearWorkspaceView, loadProjectIntoWorkspace, project, showToast]);
 
   // Boot
   useEffect(() => {
