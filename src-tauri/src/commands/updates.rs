@@ -294,8 +294,8 @@ pub async fn check_for_updates() -> CommandResult<UpdateCheckResult> {
         .json::<Vec<GitHubReleaseListing>>()
         .await
         .map_err(|_| "GitHub returned an update response Grimoire cannot read.".to_string())?;
-    let release = newest_release(releases)
-        .ok_or_else(|| "No published release was found.".to_string())?;
+    let release =
+        newest_release(releases).ok_or_else(|| "No published release was found.".to_string())?;
     update_from_release(current, release)
 }
 
@@ -376,7 +376,8 @@ mod tests {
             },
             GitHubReleaseListing {
                 tag_name: "v0.4.0-beta.1".to_string(),
-                html_url: "https://github.com/cre8tivoz/Grimoire/releases/tag/v0.4.0-beta.1".to_string(),
+                html_url: "https://github.com/cre8tivoz/Grimoire/releases/tag/v0.4.0-beta.1"
+                    .to_string(),
                 draft: false,
             },
             GitHubReleaseListing {

@@ -16,7 +16,9 @@ use crate::helpers::timestamp;
 use crate::models::*;
 use rusqlite::{params, Connection};
 use std::{
-    env, ffi::OsString, fs,
+    env,
+    ffi::OsString,
+    fs,
     io::Write,
     path::{Path, PathBuf},
 };
@@ -144,7 +146,10 @@ pub fn load_or_create_metadata(project_dir: &Path, name: &str) -> CommandResult<
 
 pub fn is_safe_project_db_path(project_dir: &Path, db_path_str: &str) -> bool {
     let db_path = Path::new(db_path_str);
-    if db_path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    if db_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         return false;
     }
     let full_path = if db_path.is_relative() {
@@ -172,11 +177,14 @@ pub fn read_metadata(project_dir: &Path) -> CommandResult<ProjectMetadata> {
             metadata_path.display()
         )
     })?;
-    let mut metadata: ProjectMetadata =
-        serde_json::from_str(&raw).map_err(|error| format!("Could not parse project metadata: {error}"))?;
+    let mut metadata: ProjectMetadata = serde_json::from_str(&raw)
+        .map_err(|error| format!("Could not parse project metadata: {error}"))?;
 
     // Security check: database_path must reside inside project_dir
-    let expected_db_path = project_dir.join(DATABASE_FILE).to_string_lossy().to_string();
+    let expected_db_path = project_dir
+        .join(DATABASE_FILE)
+        .to_string_lossy()
+        .to_string();
     if !is_safe_project_db_path(project_dir, &metadata.database_path) {
         metadata.database_path = expected_db_path;
     }
@@ -223,7 +231,9 @@ pub fn initialise_database(
     seed_demo: bool,
 ) -> CommandResult<ProjectMetadata> {
     let proj_dir = PathBuf::from(&metadata.project_path);
-    if metadata.database_path != ":memory:" && !is_safe_project_db_path(&proj_dir, &metadata.database_path) {
+    if metadata.database_path != ":memory:"
+        && !is_safe_project_db_path(&proj_dir, &metadata.database_path)
+    {
         return Err("Project database path traversal detected.".to_string());
     }
 
@@ -287,8 +297,7 @@ pub fn open_project_database(project_path: &str) -> CommandResult<Connection> {
     // same project for writing while that runs.
     if self::backup::restore_in_progress(&project_dir) {
         return Err(
-            "The project is being restored from a backup. Try again when it finishes."
-                .to_string(),
+            "The project is being restored from a backup. Try again when it finishes.".to_string(),
         );
     }
     let metadata = read_metadata(&project_dir)?;
@@ -365,7 +374,10 @@ mod tests {
         );
 
         // 2. Relative path traversal with '..'
-        let traversal_path = temp_dir.join("../../etc/passwd").to_string_lossy().to_string();
+        let traversal_path = temp_dir
+            .join("../../etc/passwd")
+            .to_string_lossy()
+            .to_string();
         let metadata2 = ProjectMetadata {
             database_path: traversal_path.clone(),
             ..metadata
@@ -395,7 +407,10 @@ mod tests {
         // Safe relative path in subfolder
         assert!(is_safe_project_db_path(&temp_dir, "db/grimoire.sqlite"));
         // Safe absolute path inside temp_dir
-        let valid_abs = temp_dir.join("grimoire.sqlite").to_string_lossy().to_string();
+        let valid_abs = temp_dir
+            .join("grimoire.sqlite")
+            .to_string_lossy()
+            .to_string();
         assert!(is_safe_project_db_path(&temp_dir, &valid_abs));
 
         // Unsafe path with '..'
@@ -408,13 +423,8 @@ mod tests {
 
     #[test]
     fn projects_dir_uses_user_profile_when_home_is_missing() {
-        let dir = projects_dir_from(
-            None,
-            Some(OsString::from(r"C:\Users\Writer")),
-            None,
-            None,
-        )
-        .unwrap();
+        let dir =
+            projects_dir_from(None, Some(OsString::from(r"C:\Users\Writer")), None, None).unwrap();
         assert_eq!(
             dir,
             PathBuf::from(r"C:\Users\Writer")

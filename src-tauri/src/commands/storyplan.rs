@@ -820,19 +820,21 @@ fn swap_sort_order(
         };
 
     if direction != "up" && direction != "down" {
-        return Err(format!("Invalid direction for swap_sort_order: {direction}"));
+        return Err(format!(
+            "Invalid direction for swap_sort_order: {direction}"
+        ));
     }
 
     let (current_order, parent_id): (i64, String) = connection
-        .query_row(select_sql, params![id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_row(select_sql, params![id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .map_err(|_| format!("Could not find that {table} row."))?;
 
     let neighbour = if direction == "up" {
-        connection.query_row(
-            neighbour_up_sql,
-            params![parent_id, current_order],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-        )
+        connection.query_row(neighbour_up_sql, params![parent_id, current_order], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
     } else {
         connection.query_row(
             neighbour_down_sql,
@@ -846,10 +848,7 @@ fn swap_sort_order(
     };
 
     connection
-        .execute(
-            update_sql,
-            params![neighbour_order, id, timestamp()],
-        )
+        .execute(update_sql, params![neighbour_order, id, timestamp()])
         .map_err(|error| format!("Could not reorder: {error}"))?;
     connection
         .execute(
@@ -921,7 +920,10 @@ pub fn storyplan_candidate_store(
     if provider.chars().count() > 64 {
         return Err("Candidate provider cannot exceed 64 characters.".to_string());
     }
-    if provider.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if provider
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err("Candidate provider cannot contain spaces or newline characters.".to_string());
     }
     let content = request.content.trim().to_string();
@@ -2231,8 +2233,20 @@ mod tests {
         // Swap scene_2 up (scene_2 sort_order: 1 -> 0, scene_1 sort_order: 0 -> 1)
         swap_sort_order(&conn, "story_scenes", "plan_id", "scene_2", "up").unwrap();
 
-        let order1: i64 = conn.query_row("SELECT sort_order FROM story_scenes WHERE id = 'scene_1'", [], |r| r.get(0)).unwrap();
-        let order2: i64 = conn.query_row("SELECT sort_order FROM story_scenes WHERE id = 'scene_2'", [], |r| r.get(0)).unwrap();
+        let order1: i64 = conn
+            .query_row(
+                "SELECT sort_order FROM story_scenes WHERE id = 'scene_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let order2: i64 = conn
+            .query_row(
+                "SELECT sort_order FROM story_scenes WHERE id = 'scene_2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
 
         assert_eq!(order1, 1);
         assert_eq!(order2, 0);
@@ -2240,8 +2254,20 @@ mod tests {
         // Swap scene_2 down back to original
         swap_sort_order(&conn, "story_scenes", "plan_id", "scene_2", "down").unwrap();
 
-        let order1_after: i64 = conn.query_row("SELECT sort_order FROM story_scenes WHERE id = 'scene_1'", [], |r| r.get(0)).unwrap();
-        let order2_after: i64 = conn.query_row("SELECT sort_order FROM story_scenes WHERE id = 'scene_2'", [], |r| r.get(0)).unwrap();
+        let order1_after: i64 = conn
+            .query_row(
+                "SELECT sort_order FROM story_scenes WHERE id = 'scene_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let order2_after: i64 = conn
+            .query_row(
+                "SELECT sort_order FROM story_scenes WHERE id = 'scene_2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
 
         assert_eq!(order1_after, 0);
         assert_eq!(order2_after, 1);
@@ -2264,8 +2290,20 @@ mod tests {
         // Swap beat_2 up (beat_2 sort_order: 1 -> 0, beat_1 sort_order: 0 -> 1)
         swap_sort_order(&conn, "story_beats", "scene_id", "beat_2", "up").unwrap();
 
-        let order1: i64 = conn.query_row("SELECT sort_order FROM story_beats WHERE id = 'beat_1'", [], |r| r.get(0)).unwrap();
-        let order2: i64 = conn.query_row("SELECT sort_order FROM story_beats WHERE id = 'beat_2'", [], |r| r.get(0)).unwrap();
+        let order1: i64 = conn
+            .query_row(
+                "SELECT sort_order FROM story_beats WHERE id = 'beat_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let order2: i64 = conn
+            .query_row(
+                "SELECT sort_order FROM story_beats WHERE id = 'beat_2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
 
         assert_eq!(order1, 1);
         assert_eq!(order2, 0);
@@ -2273,8 +2311,20 @@ mod tests {
         // Swap beat_2 down back to original
         swap_sort_order(&conn, "story_beats", "scene_id", "beat_2", "down").unwrap();
 
-        let order1_after: i64 = conn.query_row("SELECT sort_order FROM story_beats WHERE id = 'beat_1'", [], |r| r.get(0)).unwrap();
-        let order2_after: i64 = conn.query_row("SELECT sort_order FROM story_beats WHERE id = 'beat_2'", [], |r| r.get(0)).unwrap();
+        let order1_after: i64 = conn
+            .query_row(
+                "SELECT sort_order FROM story_beats WHERE id = 'beat_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let order2_after: i64 = conn
+            .query_row(
+                "SELECT sort_order FROM story_beats WHERE id = 'beat_2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
 
         assert_eq!(order1_after, 0);
         assert_eq!(order2_after, 1);

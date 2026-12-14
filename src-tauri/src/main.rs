@@ -18,9 +18,9 @@ mod storyplan_context;
 mod storyplan_e2e_tests;
 
 use commands::{
-    ai as ai_cmds, app_exit, backup as backup_cmds, db_init as db_init_cmds, export as export_cmds, ollama as ollama_cmds,
-    project as project_cmds, search as search_cmds, storyplan as storyplan_cmds,
-    updates as updates_cmds, vault as vault_cmds, wards as wards_cmds,
+    ai as ai_cmds, app_exit, backup as backup_cmds, db_init as db_init_cmds, export as export_cmds,
+    ollama as ollama_cmds, project as project_cmds, search as search_cmds,
+    storyplan as storyplan_cmds, updates as updates_cmds, vault as vault_cmds, wards as wards_cmds,
 };
 
 fn main() {

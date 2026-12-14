@@ -69,7 +69,9 @@ fn collect_grouped_nodes(
     Ok(grouped)
 }
 
-fn collect_grouped_items(connection: &Connection) -> CommandResult<HashMap<String, Vec<RawVaultItem>>> {
+fn collect_grouped_items(
+    connection: &Connection,
+) -> CommandResult<HashMap<String, Vec<RawVaultItem>>> {
     let mut statement = connection
         .prepare(
             r#"
@@ -98,7 +100,8 @@ fn collect_grouped_items(connection: &Connection) -> CommandResult<HashMap<Strin
 
     let mut grouped: HashMap<String, Vec<RawVaultItem>> = HashMap::new();
     for row in mapped {
-        let (drawer_id, item) = row.map_err(|error| format!("Could not read vault item: {error}"))?;
+        let (drawer_id, item) =
+            row.map_err(|error| format!("Could not read vault item: {error}"))?;
         grouped.entry(drawer_id).or_default().push(item);
     }
     Ok(grouped)
@@ -432,7 +435,9 @@ pub fn sync_item_chunks(
                 ])
                 .map_err(|error| format!("Could not write item chunk: {error}"))?;
             fts_stmt
-                .execute(params![chunk_id, item_id, title, item_type, vault_path, chunk])
+                .execute(params![
+                    chunk_id, item_id, title, item_type, vault_path, chunk
+                ])
                 .map_err(|error| format!("Could not update search index: {error}"))?;
         }
 
@@ -864,10 +869,22 @@ mod tests {
 
         assert_eq!(next_sort_order(&conn, "halls", "wing_id", "w1").unwrap(), 1);
         assert_eq!(next_sort_order(&conn, "rooms", "hall_id", "h1").unwrap(), 1);
-        assert_eq!(next_sort_order(&conn, "drawers", "room_id", "r1").unwrap(), 1);
-        assert_eq!(next_sort_order(&conn, "items", "drawer_id", "d1").unwrap(), 0);
-        assert_eq!(next_sort_order(&conn, "story_scenes", "plan_id", "p1").unwrap(), 0);
-        assert_eq!(next_sort_order(&conn, "story_beats", "scene_id", "s1").unwrap(), 0);
+        assert_eq!(
+            next_sort_order(&conn, "drawers", "room_id", "r1").unwrap(),
+            1
+        );
+        assert_eq!(
+            next_sort_order(&conn, "items", "drawer_id", "d1").unwrap(),
+            0
+        );
+        assert_eq!(
+            next_sort_order(&conn, "story_scenes", "plan_id", "p1").unwrap(),
+            0
+        );
+        assert_eq!(
+            next_sort_order(&conn, "story_beats", "scene_id", "s1").unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -908,7 +925,9 @@ mod tests {
         let injection_attempt = "wings; DROP TABLE wings; --";
         let result_injection = ensure_hierarchy_node(&conn, injection_attempt, "w1", "wing");
         assert!(result_injection.is_err());
-        assert!(result_injection.unwrap_err().contains("Invalid hierarchy table"));
+        assert!(result_injection
+            .unwrap_err()
+            .contains("Invalid hierarchy table"));
     }
 
     #[test]
@@ -916,12 +935,16 @@ mod tests {
         let conn = test_db();
         let result = next_sort_order(&conn, "wings", "id", "w1");
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Invalid table or parent column"));
+        assert!(result
+            .unwrap_err()
+            .contains("Invalid table or parent column"));
 
         let injection_attempt = "drawers; DROP TABLE drawers; --";
         let result_injection = next_sort_order(&conn, injection_attempt, "room_id", "r1");
         assert!(result_injection.is_err());
-        assert!(result_injection.unwrap_err().contains("Invalid table or parent column"));
+        assert!(result_injection
+            .unwrap_err()
+            .contains("Invalid table or parent column"));
     }
 
     #[test]
@@ -1007,7 +1030,15 @@ mod tests {
             .map(|idx| format!("word{idx}"))
             .collect::<Vec<_>>()
             .join(" ");
-        let synced = sync_item_chunks(&conn, "i1", "Item", "note", "Wing / Hall / Room / Drawer / Item", &long_text).unwrap();
+        let synced = sync_item_chunks(
+            &conn,
+            "i1",
+            "Item",
+            "note",
+            "Wing / Hall / Room / Drawer / Item",
+            &long_text,
+        )
+        .unwrap();
         assert_eq!(synced, 2);
 
         let fts_count: i64 = conn
@@ -1019,7 +1050,15 @@ mod tests {
             .unwrap();
         assert_eq!(fts_count, 2);
 
-        let cleared = sync_item_chunks(&conn, "i1", "Item", "note", "Wing / Hall / Room / Drawer / Item", "   ").unwrap();
+        let cleared = sync_item_chunks(
+            &conn,
+            "i1",
+            "Item",
+            "note",
+            "Wing / Hall / Room / Drawer / Item",
+            "   ",
+        )
+        .unwrap();
         assert_eq!(cleared, 0);
         let remaining: i64 = conn
             .query_row(

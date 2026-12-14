@@ -77,6 +77,13 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      # Near-free gate: rustfmt ships with the toolchain. Without it the tree
+      # drifts, and a later cleanup mixes formatting with real changes
+      # (issue #159).
+      - name: Check Rust formatting
+        run: cargo fmt --all --check
+        working-directory: src-tauri
+
       - name: Run Rust tests
         run: cargo test
         working-directory: src-tauri
