@@ -889,7 +889,10 @@ describe("App Header and Panel Accessibility", () => {
       { timeout: 3000 },
     );
     expect(screen.queryByRole("button", { name: /Load Demo/i })).not.toBeInTheDocument();
-    expect(mockInvoke).toHaveBeenCalledWith("project_open", { projectPath: "/test/demo.grimoire" });
+    expect(mockInvoke).toHaveBeenCalledWith("project_open", {
+      projectPath: "/test/demo.grimoire",
+      expectedCreatedAt: null,
+    });
     // The theme and the left tab come back with it.
     expect(document.querySelector(".app-shell")).toHaveClass("theme-ivory");
     expect(screen.getByRole("tab", { name: /Plan/i })).toHaveAttribute("aria-selected", "true");
@@ -922,7 +925,7 @@ describe("App Header and Panel Accessibility", () => {
     }));
   });
 
-  it("does not adopt a different project that now sits in the last folder", async () => {
+  it("asks the backend to prove the last folder still holds the same project", async () => {
     localStorage.setItem("grimoire.ui.prefs", JSON.stringify({
       theme: "dark",
       lastProjectPath: "/test/reused.grimoire",
@@ -931,15 +934,10 @@ describe("App Header and Panel Accessibility", () => {
     }));
     const defaultImpl = mockInvoke.getMockImplementation()!;
     mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
-      if (cmd === "project_open") return Promise.resolve({
-        name: "A Different Book",
-        appVersion: "0.4.0-beta.1",
-        schemaVersion: 1,
-        projectPath: "/test/reused.grimoire",
-        databasePath: "/test/reused.grimoire/db.sqlite",
-        createdAt: "2026-06-01T00:00:00Z",
-        updatedAt: "2026-06-01T00:00:00Z",
-      });
+      // The backend refuses before it migrates or creates a database.
+      if (cmd === "project_open") {
+        return Promise.reject("The folder holds a different project now.");
+      }
       return defaultImpl(cmd, args);
     });
 
@@ -949,6 +947,10 @@ describe("App Header and Panel Accessibility", () => {
     expect(await screen.findByText("Your last project did not open.")).toBeInTheDocument();
     expect(await screen.findByRole("alert")).toHaveTextContent("holds a different project");
     expect(screen.queryByRole("button", { name: "Create root wing" })).not.toBeInTheDocument();
+    expect(mockInvoke).toHaveBeenCalledWith("project_open", {
+      projectPath: "/test/reused.grimoire",
+      expectedCreatedAt: "2026-01-01T00:00:00Z",
+    });
   });
 
   it("does not let a slow launch restore replace a project the writer opened", async () => {

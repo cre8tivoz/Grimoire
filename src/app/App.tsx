@@ -505,18 +505,10 @@ export function App() {
     let cancelled = false;
     (async () => {
       try {
-        const metadata = await openProject(lastPath);
+        // The backend checks that the folder still holds this project, and that
+        // its database exists, before it migrates or creates anything (#138).
+        const metadata = await openProject(lastPath, storedPrefs.lastProjectCreatedAt ?? undefined);
         if (cancelled || openRequestRef.current !== startedAt) return;
-        // The folder can hold a different project now than on the last launch.
-        // Do not adopt it unseen: the writer did not choose this one.
-        const storedCreatedAt = storedPrefs.lastProjectCreatedAt;
-        if (storedCreatedAt && metadata.createdAt && metadata.createdAt !== storedCreatedAt) {
-          saveUiPrefs({ lastProjectPath: null, lastItemId: null, lastProjectCreatedAt: null });
-          setRestoreError(
-            `The folder for your last project holds a different project now (${compactPath(lastPath)}). Open it from the recent list if you want it.`,
-          );
-          return;
-        }
         await loadProjectIntoWorkspace(metadata, {
           strict: true,
           restoreItemId: storedPrefs.lastItemId ?? undefined,
