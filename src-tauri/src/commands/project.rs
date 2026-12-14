@@ -733,12 +733,19 @@ pub fn project_open(
         } else {
             PathBuf::from(&metadata.database_path)
         };
+        // A truncated file is not a database either. Treat it as missing, so
+        // migrations do not write a fresh schema over it (#138 review).
+        let database_is_lost = database_path
+            .metadata()
+            .map(|file| !file.is_file() || file.len() == 0)
+            .unwrap_or(true);
         if metadata.database_path != ":memory:"
-            && !database_path.is_file()
+            && database_is_lost
             && !super::backup::has_pending_restore(&project_dir)
         {
             return Err(
-                "The project database is missing. Restore the project from a backup.".to_string(),
+                "The project database is missing or empty. Restore the project from a backup."
+                    .to_string(),
             );
         }
     }
@@ -808,6 +815,23 @@ mod tests {
 
         assert!(err.contains("database is missing"), "{err}");
         assert!(!Path::new(&metadata.database_path).exists());
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn project_open_refuses_an_empty_database_file() {
+        let (project_dir, metadata) = temp_project("2026-01-01T00:00:00Z");
+        fs::write(&metadata.database_path, "").unwrap();
+
+        let err = project_open(
+            project_dir.to_string_lossy().to_string(),
+            Some("2026-01-01T00:00:00Z".to_string()),
+        )
+        .unwrap_err();
+
+        assert!(err.contains("database is missing"), "{err}");
+        // Leave the file alone: a backup restore can replace it.
+        assert_eq!(fs::metadata(&metadata.database_path).unwrap().len(), 0);
         let _ = fs::remove_dir_all(&project_dir);
     }
 

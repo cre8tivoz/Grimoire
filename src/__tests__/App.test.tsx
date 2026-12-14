@@ -996,6 +996,46 @@ describe("App Header and Panel Accessibility", () => {
     expect(screen.queryByText("Old Tale")).not.toBeInTheDocument();
   });
 
+  it("does not publish a restore whose metadata arrives after a newer open", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("grimoire.ui.prefs", JSON.stringify({
+      theme: "dark",
+      lastProjectPath: "/test/old_tale.grimoire",
+      lastItemId: "item-2",
+    }));
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    let releaseOpen: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { releaseOpen = resolve; });
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_open") {
+        await gate;
+        return {
+          name: "Old Tale",
+          appVersion: "0.4.0-beta.1",
+          schemaVersion: 1,
+          projectPath: "/test/old_tale.grimoire",
+          databasePath: "/test/old_tale.grimoire/db.sqlite",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        };
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("project_open", expect.anything()));
+
+    // The writer picks the demo while the restore still waits for metadata.
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+    expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
+    expect(screen.getByText("Grimoire Demo")).toBeInTheDocument();
+
+    // The restore's metadata arrives late. It must not take the screen back.
+    await act(async () => { releaseOpen(); });
+    await waitFor(() => expect(screen.getByText("Grimoire Demo")).toBeInTheDocument());
+    expect(screen.queryByText("Old Tale")).not.toBeInTheDocument();
+  });
+
   it("opens the project even when the recent list cannot be written", async () => {
     const user = userEvent.setup();
     const original = Storage.prototype.setItem.bind(localStorage);
