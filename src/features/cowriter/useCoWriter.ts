@@ -414,6 +414,7 @@ export function useCoWriter(
     setCowriterStatus("Answer discarded.");
     setRetrievalResults([]);
     setAnswerWardHits([]);
+    setAnswerClicheHits([]);
   }, []);
 
   const handleRewriteClean = useCallback(async () => {
@@ -431,6 +432,9 @@ export function useCoWriter(
         0,
       );
       setCowriterAnswer(response.text);
+      // The rewritten text is a new answer: show the scans that belong to it.
+      setAnswerWardHits(response.wardHits);
+      setAnswerClicheHits(response.clicheHits ?? []);
       setCowriterState("success");
       setCowriterStatus("Rewritten clean.");
     } catch (err) {

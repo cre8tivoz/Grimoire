@@ -91,12 +91,16 @@ function WardWarnings({ hits }: { hits: WardScanHit[] }) {
   );
 }
 
+function clicheSummary(hits: ClicheHit[]) {
+  return hits.map(h => `${h.value} (${h.count})`).join(", ");
+}
+
 function ClicheWarnings({ hits }: { hits: ClicheHit[] }) {
   if (hits.length === 0) return null;
   return (
     <div className="ward-warning">
       <Sparkles size={15} aria-hidden="true" />
-      <span>Cliché list found {hits.map(h => `${h.value} (${h.count})`).join(", ")}. This is a fixed phrase list, not an AI style check.</span>
+      <span>Cliché list found {clicheSummary(hits)}. This is a fixed phrase list, not an AI style check.</span>
     </div>
   );
 }
@@ -143,6 +147,12 @@ export function CoWriterPanel(props: CoWriterPanelProps) {
       />
 
       <div className="panel-scroll tools-scroll">
+        {/* Mounted before a scan finishes, so the result can be announced. */}
+        <div className="sr-only" role="status" aria-live="polite">
+          {props.answerClicheHits.length
+            ? `Cliché list found ${clicheSummary(props.answerClicheHits)}. This is a fixed phrase list, not an AI style check.`
+            : ""}
+        </div>
 
         {/* Retrieval */}
         <ToolAccordion id="retrieval" icon={<Search size={15} aria-hidden="true" />} open={props.openToolSectionSet.has("retrieval")} title="Retrieval" onToggle={props.onToggleToolSection}>

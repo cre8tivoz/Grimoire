@@ -11,9 +11,13 @@ type ProjectPickerProps = {
   /** A failed reopen of the last project, with its reason. */
   restoreError: string | null;
   recentProjects: RecentProject[];
+  /** The form draft lives in App, so it survives a picker remount. */
+  pickerName: string;
+  pickerParentDir: string;
+  onPickerNameChange: (value: string) => void;
+  onPickerParentDirChange: (value: string) => void;
   onCreateProject: (name: string, parentDir?: string) => Promise<boolean>;
-  /** Shows the folder picker and returns the chosen parent folder, if any. */
-  onChooseLocation: () => Promise<string | null>;
+  onChooseLocation: () => Promise<void>;
   onOpenProject: () => Promise<void>;
   onChooseRecoveryProject: () => Promise<void>;
   /** Opens the demo. Resolves null on success, or the reason it failed. */
@@ -23,16 +27,9 @@ type ProjectPickerProps = {
 };
 
 export function ProjectPicker(props: ProjectPickerProps) {
-  const [pickerName, setPickerName] = useState("");
-  const [pickerParentDir, setPickerParentDir] = useState("");
   /** A Load Demo failure stays on the picker, where the Dock cannot cover it. */
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [demoLoading, setDemoLoading] = useState(false);
-
-  const handleChooseLocation = async () => {
-    const selected = await props.onChooseLocation();
-    if (selected) setPickerParentDir(selected);
-  };
 
   const handleLoadDemo = async () => {
     setDemoLoading(true);
@@ -91,26 +88,28 @@ export function ProjectPicker(props: ProjectPickerProps) {
               <button
                 className="button button-secondary"
                 type="button"
-                onClick={() => void handleChooseLocation()}
+                onClick={() => void props.onChooseLocation()}
               >
                 <FolderOpen size={15} aria-hidden="true" /> Choose location
               </button>
               <span
                 className="project-picker-location-path"
-                title={pickerParentDir || "Documents/Grimoire Projects"}
+                title={props.pickerParentDir || "Documents/Grimoire Projects"}
               >
-                {pickerParentDir ? compactPath(pickerParentDir) : "Default: Documents/Grimoire Projects"}
+                {props.pickerParentDir ? compactPath(props.pickerParentDir) : "Default: Documents/Grimoire Projects"}
               </span>
             </div>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (pickerName.trim()) {
-                  const created = await props.onCreateProject(pickerName.trim(), pickerParentDir || undefined);
+                if (props.pickerName.trim()) {
+                  const created = await props.onCreateProject(
+                    props.pickerName.trim(), props.pickerParentDir || undefined,
+                  );
                   // Keep the name and location so a retry uses the same folder.
                   if (created) {
-                    setPickerName("");
-                    setPickerParentDir("");
+                    props.onPickerNameChange("");
+                    props.onPickerParentDirChange("");
                   }
                 }
               }}
@@ -119,8 +118,8 @@ export function ProjectPicker(props: ProjectPickerProps) {
                 className="input"
                 type="text"
                 placeholder="Project name"
-                value={pickerName}
-                onChange={e => setPickerName(e.target.value)}
+                value={props.pickerName}
+                onChange={e => props.onPickerNameChange(e.target.value)}
               />
               <button className="button button-primary" type="submit">
                 <Plus size={16} /> Create New Project

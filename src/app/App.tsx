@@ -155,8 +155,12 @@ export function App() {
   const [searchResults, setSearchResults] = useState<{ id: string; title: string; snippet: string }[]>([]);
 
   // Project picker state
+  const [pickerName, setPickerName] = useState("");
+  const [pickerParentDir, setPickerParentDir] = useState("");
   /** A failed reopen of the last project, with its reason, on the picker. */
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  /** The demo open in flight, so a picker remount cannot start a second one. */
+  const demoOpenRef = useRef<Promise<string | null> | null>(null);
   /** A project folder chosen for repair, even when its live database cannot open. */
   const [recoveryPath, setRecoveryPath] = useState<string | null>(null);
 
@@ -716,15 +720,13 @@ export function App() {
     }
   }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
 
-  /** Shows the folder picker and gives the chosen parent folder to the picker. */
-  const handleChooseProjectLocation = useCallback(async (): Promise<string | null> => {
+  const handleChooseProjectLocation = useCallback(async () => {
     try {
       const selected = await open({ directory: true, multiple: false, title: "Choose Project Location" });
-      return selected && typeof selected === "string" ? selected : null;
+      if (selected && typeof selected === "string") setPickerParentDir(selected);
     } catch (error) {
       console.error("[Grimoire] project location picker failed:", error);
       showToast(describeError(error));
-      return null;
     }
   }, [showToast]);
 
@@ -793,24 +795,36 @@ export function App() {
   }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
 
   /** Opens the demo. Resolves null on success, or the reason it failed. */
-  const handleLoadDemo = useCallback(async (): Promise<string | null> => {
-    // Claim before the first await, so a launch restore cannot publish over it.
-    const requestId = beginProjectOpen();
-    try {
-      const metadata = await openDemoProject();
-      // Strict: the demo is seeded, so a vault that does not load is a failure.
-      // It must not open an empty workspace that looks like a broken button.
-      await loadProjectIntoWorkspace(metadata, { strict: true, requestId });
-      return null;
-    } catch (error) {
-      console.error("[Grimoire] demo project open failed:", error);
-      // The view stays on the picker until the demo is fully open, so the
-      // reason and the retry stay in front of the writer (#157). The picker
-      // shows the reason; the toast repeats it for the writer who misses it.
-      const reason = describeError(error);
-      showToast(`Load Demo failed: ${reason}`);
-      return reason;
-    }
+  const handleLoadDemo = useCallback((): Promise<string | null> => {
+    // One demo request at a time. The picker can unmount during a launch
+    // restore, and its loading flag goes with it: a second click must join the
+    // request that still runs, not start a second rebuild of a damaged demo.
+    if (demoOpenRef.current) return demoOpenRef.current;
+    const run = (async (): Promise<string | null> => {
+      // Claim before the first await, so a launch restore cannot publish over it.
+      const requestId = beginProjectOpen();
+      try {
+        const metadata = await openDemoProject();
+        // Strict: the demo is seeded, so a vault that does not load is a failure.
+        // It must not open an empty workspace that looks like a broken button.
+        await loadProjectIntoWorkspace(metadata, { strict: true, requestId });
+        return null;
+      } catch (error) {
+        console.error("[Grimoire] demo project open failed:", error);
+        // The view stays on the picker until the demo is fully open, so the
+        // reason and the retry stay in front of the writer (#157). The picker
+        // shows the reason; the toast repeats it for the writer who misses it.
+        const reason = describeError(error);
+        showToast(`Load Demo failed: ${reason}`);
+        return reason;
+      }
+    })();
+    demoOpenRef.current = run;
+    const clear = () => {
+      if (demoOpenRef.current === run) demoOpenRef.current = null;
+    };
+    void run.then(clear, clear);
+    return run;
   }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
 
   // Search
@@ -1102,6 +1116,10 @@ export function App() {
           bootError={bootError}
           restoreError={restoreError}
           recentProjects={recentProjects}
+          pickerName={pickerName}
+          pickerParentDir={pickerParentDir}
+          onPickerNameChange={setPickerName}
+          onPickerParentDirChange={setPickerParentDir}
           onCreateProject={handleCreateProject}
           onChooseLocation={handleChooseProjectLocation}
           onOpenProject={handleOpenProject}

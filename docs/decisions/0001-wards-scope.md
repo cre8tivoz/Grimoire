@@ -16,6 +16,16 @@ Option B ships for clichés. Option A ships for voice drift.
 - Voice drift is not measured. The README, `PRODUCT.md` and the Wards panel no
   longer claim it.
 
+## Default wards
+
+The eight default wards stay on by default at `warn` severity: `very`,
+`really`, `suddenly`, `somehow`, `actually`, `utilize`, `delve`, `tapestry`.
+
+A writer can add custom wards and remove custom wards in the Wards panel. The
+panel has no control to remove a default ward. A per-default on/off control is
+deferred. The backend can delete any ward row, but the UI does not offer that
+for the defaults, so they stay on for now.
+
 ## Why
 
 A fixed word list is deterministic, testable and honest about what ran. Voice
