@@ -426,10 +426,8 @@ export function useCoWriter(
     const generation = projectGenerationRef.current;
     setCowriterState("working");
     setCowriterStatus("Rewriting clean…");
-    // Clear the old scan while the rewrite runs, so its result is not shown as
-    // the new answer's result.
-    setAnswerWardHits([]);
-    setAnswerClicheHits([]);
+    // The old answer stays on screen until the rewrite lands, so keep its scan
+    // results with it. The success path swaps in the new answer and its scans.
     try {
       const response = await chatWithVault(
         projectPath,
