@@ -48,4 +48,4 @@ References:
 
 - GitHub may temporarily retain unreachable cached objects after a history rewrite. If an actual secret is ever suspected, rotate it immediately even if scans do not detect it.
 - This repository has not had a third-party security assessment.
-- The unsigned / unnotarized macOS DMG remains a release-trust limitation until an Apple Developer account is available.
+- The macOS DMG stays unsigned and unnotarized by decision, so Gatekeeper rejects it on first launch. Users must clear the quarantine flag once. This is a known release-trust limitation, not a pending task, and the install steps in [the release docs](../release/signing-notarization.md) state it.

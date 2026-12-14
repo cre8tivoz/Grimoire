@@ -1,77 +1,109 @@
-# Signing And Notarization
+# Unsigned macOS Install
 
-> _Scoped to the macOS unsigned-DMG release path. The Windows release path (NSIS `.exe`) is tracked in [README](../../README.md)._
+> _Scoped to the macOS unsigned-DMG release path. The Windows installer path (NSIS `.exe`) is covered in [README](../../README.md#windows)._
+>
+> The file name is historical. Grimoire ships unsigned builds only, so this page describes that path and nothing else.
 
-Grimoire can be released in two macOS distribution modes.
+## Status: Signing Is Out Of Scope
 
-## Unsigned Community DMG
+Grimoire has no Apple Developer account. Signing and notarization will not happen.
 
-This path does not require an Apple Developer account.
+Do not ask for these, and do not open a task for them:
 
-Build:
+- a Developer ID certificate
+- an Apple Team ID
+- notarization credentials
+- CI signing secrets
+
+The macOS build is **ad-hoc signed**. That is enough for the app to run on this Mac. It is not enough to pass Gatekeeper for a downloaded file, so each user clears the quarantine flag one time. The steps below do that.
+
+## Build
+
+Local single-arch build:
 
 ```bash
 npm run package:mac
 ```
 
-Expected artifact:
+This writes a DMG to:
 
 ```text
-src-tauri/target/release/bundle/dmg/Grimoire_0.1.0_aarch64.dmg
+src-tauri/target/release/bundle/dmg/Grimoire_<version>_<arch>.dmg
 ```
 
-Validate the DMG:
+Release build (universal, via the tag workflow):
 
 ```bash
-hdiutil verify src-tauri/target/release/bundle/dmg/Grimoire_0.1.0_aarch64.dmg
+npm run tauri -- build --target universal-apple-darwin --bundles app --ci
 ```
 
-Expected public-install behavior:
+The release job then packs the `.app`, an `Applications` shortcut and the unlock helper into this file:
 
-- macOS Gatekeeper may block first launch because the app is unsigned and not notarized.
-- Users may need to open System Settings > Privacy & Security and choose Open Anyway.
-- This should be described clearly in GitHub release notes.
+```text
+src-tauri/target/release/bundle/dmg/Grimoire_universal.dmg
+```
 
-Current verification command:
+The job also writes `grimoire-dmg-sha256.txt`.
+
+## What The User Sees
+
+The download works. The first launch does not. macOS shows a dialog that says the app cannot be opened because Apple cannot check it for malicious software, or that the app is damaged. This is normal for an ad-hoc signed app that came from the internet.
+
+## Install Steps
+
+1. Download `Grimoire_universal.dmg` from the latest [GitHub release](https://github.com/cre8tivoz/Grimoire/releases).
+2. Open the DMG.
+3. Drag **Grimoire** to the **Applications** folder.
+4. Try to open Grimoire from Applications. macOS blocks it once.
+5. Open **System Settings > Privacy & Security**.
+6. Find the line about Grimoire near the bottom of the Security section.
+7. Click **Open Anyway**.
+8. Confirm with Touch ID or your password.
+9. Open Grimoire again from Applications.
+
+The app opens now, and later launches work as normal.
+
+### Fallback 1: the unlock helper in the DMG
+
+The DMG holds a file named **Unlock-Grimoire.command**. Double-click it after step 3. It removes the quarantine flag from `/Applications/Grimoire.app` and then opens the app.
+
+Gatekeeper can block the helper too. If that happens, use Fallback 2.
+
+### Fallback 2: remove the quarantine flag by hand
+
+Run this once after you move the app to Applications:
 
 ```bash
-spctl -a -vvv -t open --context context:primary-signature src-tauri/target/release/bundle/dmg/Grimoire_0.1.0_aarch64.dmg
+xattr -dr com.apple.quarantine /Applications/Grimoire.app
+open -a Grimoire
 ```
 
-Unsigned expected result:
+If you see "Operation not permitted", the path is wrong or the app is not in `/Applications` yet.
+
+## Check The Artifact
+
+Check the disk image itself:
+
+```bash
+hdiutil verify src-tauri/target/release/bundle/dmg/Grimoire_universal.dmg
+```
+
+Check the signature state. For an ad-hoc signed app this shows no authority:
+
+```bash
+codesign -dv /Applications/Grimoire.app
+spctl -a -vvv /Applications/Grimoire.app
+```
+
+Expected `spctl` result for this release path:
 
 ```text
 rejected
 source=no usable signature
 ```
 
-## Signed And Notarized DMG
+`rejected` is the documented, correct result here. Do not treat it as a build failure, and do not try to fix it with a certificate.
 
-This path requires an Apple Developer Program account.
+## If macOS Says "Damaged And Can't Be Opened"
 
-Required human-owned assets:
-
-- Developer ID Application certificate
-- Apple Team ID
-- Notarization credentials, preferably App Store Connect API key credentials
-- GitHub repository secrets for CI signing, if releases are built in GitHub Actions
-
-Useful local checks:
-
-```bash
-security find-identity -v -p codesigning
-codesign --verify --deep --strict --verbose=2 /Applications/Grimoire.app
-spctl -a -vvv /Applications/Grimoire.app
-```
-
-Public release target:
-
-- DMG is signed.
-- App is Developer ID signed.
-- Notarization succeeds.
-- Stapling succeeds where supported.
-- `spctl` accepts the downloaded release artifact on a clean Mac user account.
-
-## Current Project Position
-
-As of 2026-05-06, Grimoire can build an unsigned DMG locally. It is suitable for developer testing and adventurous open-source users, but not yet a low-friction mainstream macOS install.
+The quarantine flag is still set. Run Fallback 2. On macOS 15 and later you can also open **System Settings > Privacy & Security**, scroll to Security, and click **Open Anyway** there.

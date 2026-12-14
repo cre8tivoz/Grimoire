@@ -95,7 +95,7 @@ Purpose: a simple clicked-through checklist for the remaining human QA before Gi
 
 ## Known Public Release Friction
 
-- The DMG is unsigned and not notarized because there is no Apple Developer account yet.
+- The DMG is unsigned and not notarized. Signing is out of scope, and there is no Apple Developer account. Users clear the quarantine flag once; see [Unsigned macOS install](../release/signing-notarization.md).
 - macOS Keychain prompt friction was observed during QA. A patch now avoids reading Keychain just to list provider status; retest is still needed to confirm prompts only appear on save/delete/request.
 - Keychain prompts need plain-language explanation; copy has been added near cloud key fields.
 - Anthropic is hidden/deferred in this build so QA can focus on OpenAI and Google AI Studio.

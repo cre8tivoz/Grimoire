@@ -36,7 +36,7 @@ Scope: GitHub DMG readiness for Grimoire v0.1.0
 
 Current release mode: unsigned community DMG.
 
-Reason: no Apple Developer account is currently available for Developer ID signing and notarization.
+Reason: unsigned is the release path by decision. Signing and notarization are out of scope, and there is no Apple Developer account. See [Unsigned macOS install](../release/signing-notarization.md).
 
 Cloud BYOK mode: stable release requirement for v0.1.0, focused on OpenAI, OpenAI-compatible endpoints, and Google AI Studio. Anthropic is hidden/deferred in this build.
 

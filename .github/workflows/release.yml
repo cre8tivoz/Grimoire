@@ -147,7 +147,11 @@ jobs:
             3. In the DMG, double-click **Unlock-Grimoire.command** — removes the Gatekeeper flag
             4. Open from Applications — no more warnings!
 
-            **Why the unlock step?** This build uses ad-hoc signing (no Apple Developer account). macOS flags downloaded apps from the internet. The unlock script removes this.
+            If macOS still blocks the app, open **System Settings > Privacy & Security**, find the Grimoire line, and click **Open Anyway**. You can also run `xattr -dr com.apple.quarantine /Applications/Grimoire.app` in Terminal.
+
+            **Why the unlock step?** This build uses ad-hoc signing, so it is unsigned (no Apple Developer account). macOS flags downloaded apps from the internet. The unlock script removes this.
+
+            This build is unsigned and not notarized. Only install it if you trust this project and downloaded it from the official release.
 
             ### Windows
 
