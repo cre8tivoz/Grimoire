@@ -351,16 +351,21 @@ mod tests {
             .unwrap();
 
         let writer_path = db_path.clone();
+        // The writer says when its insert starts, so the wait is timed from
+        // that point. A slow CI runner must not make this test flaky.
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let writer = std::thread::spawn(move || {
             let second = Connection::open(&writer_path).unwrap();
             configure_project_connection(&second).unwrap();
+            ready_tx.send(()).unwrap();
             let started = std::time::Instant::now();
             let result = second.execute("INSERT INTO notes (body) VALUES ('second')", []);
             (result, started.elapsed())
         });
 
         // Hold the write lock long enough that an instant failure is visible.
-        std::thread::sleep(Duration::from_millis(300));
+        ready_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
         first.execute_batch("COMMIT;").unwrap();
 
         let (result, waited) = writer.join().unwrap();
@@ -369,7 +374,7 @@ mod tests {
             "the second writer must wait for the lock, not fail: {result:?}"
         );
         assert!(
-            waited >= Duration::from_millis(200),
+            waited >= Duration::from_millis(250),
             "the second writer did not wait for the lock: {waited:?}"
         );
 

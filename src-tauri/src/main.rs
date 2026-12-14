@@ -6,6 +6,7 @@ mod db;
 mod errors;
 mod external_vault;
 mod helpers;
+mod instance_lock;
 mod llm;
 mod models;
 mod settings;
@@ -106,6 +107,33 @@ fn main() {
             updates_cmds::open_release_page,
             external_vault_parse,
         ])
+        .setup(|app| {
+            // The plugin above handles the normal second launch. This claim is
+            // the atomic part, so two launches that overlap cannot both open a
+            // project (#140). It runs after the plugin, which has already
+            // exited a process that found the running app.
+            match app.path().app_data_dir() {
+                Ok(dir) => match instance_lock::claim(&dir) {
+                    Ok(Some(lock)) => {
+                        // Keep the claim for the life of the process.
+                        let _ = app.manage(lock);
+                    }
+                    Ok(None) => {
+                        eprintln!(
+                            "[Grimoire] another instance is running. Opening the existing window."
+                        );
+                        std::process::exit(0);
+                    }
+                    Err(error) => {
+                        eprintln!("[Grimoire] the instance lock is unavailable: {error}");
+                    }
+                },
+                Err(error) => {
+                    eprintln!("[Grimoire] the app data folder is unavailable: {error}");
+                }
+            }
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running Grimoire");
 }
