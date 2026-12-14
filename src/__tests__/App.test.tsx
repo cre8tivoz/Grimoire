@@ -67,6 +67,8 @@ describe("App Header and Panel Accessibility", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     windowMock.handlers.length = 0;
+    // A saved session would reopen a project before a test clicks anything.
+    localStorage.clear();
     mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
       if (cmd === "app_ping") return Promise.resolve("pong");
       if (cmd === "project_create" || cmd === "project_demo_open") return Promise.resolve({
@@ -852,6 +854,242 @@ describe("App Header and Panel Accessibility", () => {
     expect(call?.[1]).toMatchObject({ request: { itemId: "item-1", content: "One more sentence" } });
     // The close goes through a Rust command, not a webview window destroy.
     expect(mockInvoke).toHaveBeenCalledWith("app_exit");
+  });
+
+  it("reopens the last project, its item and the shell state on launch", async () => {
+    localStorage.setItem("grimoire.ui.prefs", JSON.stringify({
+      theme: "ivory",
+      focusMode: false,
+      leftOpen: true,
+      leftTab: "plan",
+      rightCollapsed: false,
+      lastProjectPath: "/test/demo.grimoire",
+      lastItemId: "item-2",
+    }));
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "project_open") return Promise.resolve({
+        name: "Grimoire Demo",
+        appVersion: "0.4.0-beta.1",
+        schemaVersion: 1,
+        projectPath: "/test/demo.grimoire",
+        databasePath: "/test/demo.grimoire/db.sqlite",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+
+    // No picker: the project and the item left off at are back in the Canvas.
+    // Wait for the vault tree first: the editor is on screen a render before it.
+    await waitFor(() =>
+      expect(screen.getByLabelText("Editor")).toHaveValue("Second body"),
+      { timeout: 3000 },
+    );
+    expect(screen.queryByRole("button", { name: /Load Demo/i })).not.toBeInTheDocument();
+    expect(mockInvoke).toHaveBeenCalledWith("project_open", {
+      projectPath: "/test/demo.grimoire",
+      expectedCreatedAt: null,
+    });
+    // The theme and the left tab come back with it.
+    expect(document.querySelector(".app-shell")).toHaveClass("theme-ivory");
+    expect(screen.getByRole("tab", { name: /Plan/i })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("shows the picker with a reason when the last project folder is gone", async () => {
+    localStorage.setItem("grimoire.ui.prefs", JSON.stringify({
+      theme: "dark",
+      lastProjectPath: "/test/gone.grimoire",
+      lastItemId: "item-1",
+    }));
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "project_open") {
+        return Promise.reject("The project folder does not exist: /test/gone.grimoire");
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+
+    // Startup is not blocked: the picker is on screen with the reason.
+    expect(await screen.findByText("Your last project did not open.")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("does not exist");
+    expect(screen.getByRole("button", { name: /Load Demo/i })).toBeInTheDocument();
+    // The path is dropped, so the next launch starts at the picker with no warning.
+    await waitFor(() => expect(JSON.parse(localStorage.getItem("grimoire.ui.prefs")!)).toMatchObject({
+      lastProjectPath: null,
+      lastItemId: null,
+    }));
+  });
+
+  it("asks the backend to prove the last folder still holds the same project", async () => {
+    localStorage.setItem("grimoire.ui.prefs", JSON.stringify({
+      theme: "dark",
+      lastProjectPath: "/test/reused.grimoire",
+      lastItemId: "item-1",
+      lastProjectCreatedAt: "2026-01-01T00:00:00Z",
+    }));
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      // The backend refuses before it migrates or creates a database.
+      if (cmd === "project_open") {
+        return Promise.reject("The folder holds a different project now.");
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+
+    // The path is the same, the project is not. Nothing of it is shown or saved.
+    expect(await screen.findByText("Your last project did not open.")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("holds a different project");
+    expect(screen.queryByRole("button", { name: "Create root wing" })).not.toBeInTheDocument();
+    expect(mockInvoke).toHaveBeenCalledWith("project_open", {
+      projectPath: "/test/reused.grimoire",
+      expectedCreatedAt: "2026-01-01T00:00:00Z",
+    });
+  });
+
+  it("does not let a slow launch restore replace a project the writer opened", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("grimoire.ui.prefs", JSON.stringify({
+      theme: "dark",
+      lastProjectPath: "/test/old_tale.grimoire",
+      lastItemId: "item-2",
+    }));
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    let releaseTree: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { releaseTree = resolve; });
+    let held = false;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_open") return {
+        name: "Old Tale",
+        appVersion: "0.4.0-beta.1",
+        schemaVersion: 1,
+        projectPath: "/test/old_tale.grimoire",
+        databasePath: "/test/old_tale.grimoire/db.sqlite",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      };
+      if (cmd === "db_get_vault_tree" && !held) {
+        held = true;
+        await gate;
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+    // The launch restore waits on its tree read.
+    await waitFor(() => expect(held).toBe(true));
+
+    // The writer opens the demo in the meantime.
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+    expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
+    expect(screen.getByText("Grimoire Demo")).toBeInTheDocument();
+
+    // The old read finishes late. It must not take the screen back.
+    await act(async () => { releaseTree(); });
+    await waitFor(() => expect(screen.getByText("Grimoire Demo")).toBeInTheDocument());
+    expect(screen.queryByText("Old Tale")).not.toBeInTheDocument();
+  });
+
+  it("does not publish a restore whose metadata arrives after a newer open", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("grimoire.ui.prefs", JSON.stringify({
+      theme: "dark",
+      lastProjectPath: "/test/old_tale.grimoire",
+      lastItemId: "item-2",
+    }));
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    let releaseOpen: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { releaseOpen = resolve; });
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_open") {
+        await gate;
+        return {
+          name: "Old Tale",
+          appVersion: "0.4.0-beta.1",
+          schemaVersion: 1,
+          projectPath: "/test/old_tale.grimoire",
+          databasePath: "/test/old_tale.grimoire/db.sqlite",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        };
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("project_open", expect.anything()));
+
+    // The writer picks the demo while the restore still waits for metadata.
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+    expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
+    expect(screen.getByText("Grimoire Demo")).toBeInTheDocument();
+
+    // The restore's metadata arrives late. It must not take the screen back.
+    await act(async () => { releaseOpen(); });
+    await waitFor(() => expect(screen.getByText("Grimoire Demo")).toBeInTheDocument());
+    expect(screen.queryByText("Old Tale")).not.toBeInTheDocument();
+  });
+
+  it("stands down when the writer clicks before the backend wakes", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("grimoire.ui.prefs", JSON.stringify({
+      theme: "dark",
+      lastProjectPath: "/test/old_tale.grimoire",
+      lastItemId: "item-2",
+    }));
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    let releasePing: () => void = () => {};
+    const pingGate = new Promise<void>((resolve) => { releasePing = resolve; });
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "app_ping") {
+        await pingGate;
+        return "Grimoire desktop scaffold awake";
+      }
+      if (cmd === "project_open") return {
+        name: "Old Tale",
+        appVersion: "0.4.0-beta.1",
+        schemaVersion: 1,
+        projectPath: "/test/old_tale.grimoire",
+        databasePath: "/test/old_tale.grimoire/db.sqlite",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      };
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+    // The backend is still waking, so the picker can take a click.
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+    expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
+
+    // The backend wakes late. The stored project must not replace the click.
+    await act(async () => { releasePing(); });
+    await waitFor(() => expect(screen.getByText("Grimoire Demo")).toBeInTheDocument());
+    expect(screen.queryByText("Old Tale")).not.toBeInTheDocument();
+  });
+
+  it("opens the project even when the recent list cannot be written", async () => {
+    const user = userEvent.setup();
+    const original = Storage.prototype.setItem.bind(localStorage);
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation((key: string, value: string) => {
+      if (key === "grimoire.recent.projects") throw new Error("QuotaExceededError");
+      return original(key, value);
+    });
+    try {
+      render(<App />);
+      await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+
+      // The recent list is bookkeeping. Its failure must not keep the picker.
+      expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("keeps the window open when the last edit fails to save", async () => {

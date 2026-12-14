@@ -10,6 +10,7 @@ import {
   recordRecentProject, getRecentProjects, removeRecentProject, compactPath,
   describeError, type ProjectMetadata, type RecentProject,
 } from "./project";
+import { loadUiPrefs, saveUiPrefs, type LeftTab, type Theme } from "./prefs";
 import {
   loadVaultTree, getVaultItem, updateVaultItem, importText,
   createVaultNode, archiveVaultItem, deleteVaultItem,
@@ -33,7 +34,6 @@ import { usePromptDialog } from "./PromptDialog";
 type TauriState = "checking" | "awake" | "browser";
 type SaveState = "idle" | "editing" | "saving" | "saved" | "failed" | "preview";
 type AppView = "picker" | "workspace";
-type LeftTab = "vault" | "plan";
 /** An edit that is not written to the database yet. */
 type PendingSave = { itemId: string; projectPath: string; title: string; content: string; seq: number };
 
@@ -158,20 +158,25 @@ export function App() {
   const [pickerParentDir, setPickerParentDir] = useState("");
   /** A Load Demo failure stays on the picker, where the Dock cannot cover it. */
   const [pickerError, setPickerError] = useState<string | null>(null);
+  /** A failed reopen of the last project, with its reason, on the picker. */
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const [demoLoading, setDemoLoading] = useState(false);
   /** A project folder chosen for repair, even when its live database cannot open. */
   const [recoveryPath, setRecoveryPath] = useState<string | null>(null);
 
-  // UI prefs
-  const [leftOpen, setLeftOpen] = useState(true);
-  const [leftTab, setLeftTab] = useState<LeftTab>("vault");
-  const [focusMode, setFocusMode] = useState(false);
-  const [theme, setTheme] = useState<"dark" | "ivory">("dark");
+  // UI prefs, restored from the last session (#138).
+  const [storedPrefs] = useState(loadUiPrefs);
+  const [leftOpen, setLeftOpen] = useState(storedPrefs.leftOpen);
+  const [leftTab, setLeftTab] = useState<LeftTab>(storedPrefs.leftTab);
+  const [focusMode, setFocusMode] = useState(storedPrefs.focusMode);
+  const [theme, setTheme] = useState<Theme>(storedPrefs.theme);
   const [toast, setToast] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const { ask: askText, dialog: promptDialog } = usePromptDialog();
   /** Current project path, read after an async prompt to catch a project switch. */
   const activeProjectPathRef = useRef("");
+  /** Numbers project opens, so a slow open cannot replace a newer one. */
+  const openRequestRef = useRef(0);
   useEffect(() => { activeProjectPathRef.current = project?.projectPath ?? ""; }, [project]);
 
   // The recovery dialog closes on Escape, like the other dialogs.
@@ -341,11 +346,26 @@ export function App() {
     setActiveItemId(itemId);
   }, [flushAutosave]);
 
+  /** Claims a project open. The newest claim is the only one that may publish. */
+  const beginProjectOpen = useCallback(() => {
+    const requestId = openRequestRef.current + 1;
+    openRequestRef.current = requestId;
+    return requestId;
+  }, []);
+
   // Load project into workspace
   const loadProjectIntoWorkspace = useCallback(async (
     metadata: ProjectMetadata,
-    options?: { strict?: boolean },
-  ) => {
+    options?: { strict?: boolean; restoreItemId?: string; requestId?: number },
+  ): Promise<boolean> => {
+    // Two opens can overlap: a manual choice and the launch restore. A newer
+    // open wins, so a slow metadata or tree read cannot replace the project the
+    // writer just chose (#138 review). A caller claims before its first await
+    // and passes the claim here; an internal reload claims here.
+    // True means this call published the workspace; false means a newer open
+    // owns the screen. A caller that reports success must check it.
+    const requestId = options?.requestId ?? beginProjectOpen();
+    if (openRequestRef.current !== requestId) return false;
     // The editor must read the database behind this open, even when the path
     // and selected item did not change (recovery, restore).
     loadedKeyRef.current = "";
@@ -357,21 +377,36 @@ export function App() {
     try {
       tree = await loadVaultTree(metadata.projectPath);
     } catch (error) {
+      // A newer open owns the screen now: its result is the one on show.
+      if (openRequestRef.current !== requestId) return false;
       // A project with no tree is valid. A strict caller needs the reason.
       if (options?.strict) throw error;
     }
+    if (openRequestRef.current !== requestId) return false;
     setProject(metadata);
     setView("workspace");
-    recordRecentProject(metadata);
-    setRecentProjects(getRecentProjects());
+    // A project opened, so any failure note from the last launch is stale.
+    setRestoreError(null);
+    try {
+      recordRecentProject(metadata);
+      setRecentProjects(getRecentProjects());
+    } catch (error) {
+      // The recent list is bookkeeping. A full or blocked store must not undo
+      // a project that already has its tree (#138 review).
+      console.warn("[Grimoire] could not update the recent projects list:", error);
+    }
     // A quiet safety copy. Failure must not stop the writer from opening the
     // project; the Backups section in Settings shows any real error.
     void createSessionBackup(metadata.projectPath).catch((error) => {
       console.warn("[Grimoire] session backup failed:", error);
     });
-    if (!tree) return;
+    if (!tree) return true;
     setVaultTree(tree);
-    const first = flattenVaultItems(tree)[0];
+    const items = flattenVaultItems(tree);
+    // Reopen the item the writer left off at, when it still exists (#138).
+    const first = (options?.restoreItemId
+      ? items.find((item) => item.id === options.restoreItemId)
+      : undefined) ?? items[0];
     setActiveItemId(first?.id ?? "");
     if (!first) {
       // Keep no text from the project this one replaced.
@@ -385,7 +420,8 @@ export function App() {
       setSaveState("idle");
       setSaveError(null);
     }
-  }, [flushAutosave]);
+    return true;
+  }, [beginProjectOpen, flushAutosave]);
 
   /** Flush the last edits, then drop their queued state: a restore replaces them. */
   const prepareForRestore = useCallback(async () => {
@@ -402,6 +438,21 @@ export function App() {
     writesFailedRef.current = false;
   }, [flushAutosave]);
 
+  /** Drops the workspace copy: the database behind it does not match the tree. */
+  const clearWorkspaceView = useCallback(() => {
+    setVaultTree({ itemCount: 0, wings: [] });
+    setActiveItemId("");
+    setLoadedItemId("");
+    loadedKeyRef.current = "";
+    editorItemIdRef.current = "";
+    editorValuesRef.current = { title: "", content: "" };
+    lastSavedRef.current = { itemId: "", title: "", content: "" };
+    setEditorTitle("");
+    setEditorContent("");
+    setSaveState("idle");
+    setSaveError(null);
+  }, []);
+
   /** Reload the project from the restored database. */
   const handleProjectRestored = useCallback(async () => {
     const restoredProject = project;
@@ -416,7 +467,17 @@ export function App() {
     setDataReloadToken((token) => token + 1);
     setSettingsOpen(false);
     try {
-      await loadProjectIntoWorkspace(restoredProject, { strict: true });
+      const published = await loadProjectIntoWorkspace(restoredProject, { strict: true });
+      if (!published) {
+        // A newer open took the screen while the repaired tree was read. If it
+        // is this same project, the tree on show predates the restore: drop it
+        // rather than let stale item ids take edits.
+        if (activeProjectPathRef.current === restoredProject.projectPath) {
+          clearWorkspaceView();
+        }
+        showToast("Backup restored. Open the project to see it.");
+        return;
+      }
       if (activeProjectPathRef.current !== restoredProject.projectPath) {
         showToast("Backup restored. Open the project to see it.");
         return;
@@ -426,20 +487,10 @@ export function App() {
       console.error("[Grimoire] restored project reload failed:", error);
       // The database on disk is restored, but the old tree is not evidence of
       // what it now holds. Clear it rather than show stale or demo data.
-      setVaultTree({ itemCount: 0, wings: [] });
-      setActiveItemId("");
-      setLoadedItemId("");
-      loadedKeyRef.current = "";
-      editorItemIdRef.current = "";
-      editorValuesRef.current = { title: "", content: "" };
-      lastSavedRef.current = { itemId: "", title: "", content: "" };
-      setEditorTitle("");
-      setEditorContent("");
-      setSaveState("idle");
-      setSaveError(null);
+      clearWorkspaceView();
       showToast(`Backup restored, but the workspace did not reload: ${describeError(error)}`);
     }
-  }, [loadProjectIntoWorkspace, project, showToast]);
+  }, [clearWorkspaceView, loadProjectIntoWorkspace, project, showToast]);
 
   // Boot
   useEffect(() => {
@@ -464,6 +515,55 @@ export function App() {
     boot();
     return () => { cancelled = true; };
   }, []);
+
+  // Reopen the last project once the backend is awake (#138). A failure keeps
+  // the picker and says why: a moved or deleted folder must never block
+  // startup. The stored path is dropped so the next launch does not ask again;
+  // the recent list still holds the entry for a manual retry.
+  const restoreTriedRef = useRef(false);
+  useEffect(() => {
+    if (tauriState !== "awake" || restoreTriedRef.current) return;
+    restoreTriedRef.current = true;
+    const lastPath = storedPrefs.lastProjectPath;
+    if (!lastPath) return;
+    // A writer can click the picker while the backend is still waking up. That
+    // choice is newer than the stored one, so the automatic open stands down.
+    if (openRequestRef.current !== 0) return;
+    // A manual open that starts while this one waits wins.
+    const startedAt = openRequestRef.current;
+    let cancelled = false;
+    (async () => {
+      try {
+        // The backend checks that the folder still holds this project, and that
+        // its database exists, before it migrates or creates anything (#138).
+        const metadata = await openProject(lastPath, storedPrefs.lastProjectCreatedAt ?? undefined);
+        if (cancelled || openRequestRef.current !== startedAt) return;
+        // Claim the publish only now: a manual open that started during the
+        // metadata wait has already raised the counter.
+        const requestId = beginProjectOpen();
+        await loadProjectIntoWorkspace(metadata, {
+          strict: true,
+          restoreItemId: storedPrefs.lastItemId ?? undefined,
+          requestId,
+        });
+      } catch (error) {
+        if (cancelled) return;
+        console.warn("[Grimoire] last project did not open:", lastPath, error);
+        saveUiPrefs({ lastProjectPath: null, lastItemId: null, lastProjectCreatedAt: null });
+        setRestoreError(
+          `Grimoire could not open your last project (${compactPath(lastPath)}). ${describeError(error)}`,
+        );
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [
+    beginProjectOpen,
+    loadProjectIntoWorkspace,
+    storedPrefs.lastItemId,
+    storedPrefs.lastProjectCreatedAt,
+    storedPrefs.lastProjectPath,
+    tauriState,
+  ]);
 
   // Load active item
   useEffect(() => {
@@ -607,9 +707,11 @@ export function App() {
   // Project handlers
   const handleCreateProject = useCallback(async (name: string, parentDir?: string) => {
     if (!name.trim()) return false;
+    // Claim before the first await, so a launch restore cannot publish over it.
+    const requestId = beginProjectOpen();
     try {
       const metadata = await createProject(name.trim(), parentDir);
-      await loadProjectIntoWorkspace(metadata);
+      await loadProjectIntoWorkspace(metadata, { requestId });
       return true;
     } catch (error) {
       // A dead button with no message is the worst possible failure mode.
@@ -617,7 +719,7 @@ export function App() {
       showToast(describeError(error));
       return false;
     }
-  }, [loadProjectIntoWorkspace, showToast]);
+  }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
 
   const handleChooseProjectLocation = useCallback(async () => {
     try {
@@ -633,14 +735,15 @@ export function App() {
     try {
       const selected = await open({ directory: true, multiple: false, title: "Open Grimoire Project" });
       if (selected && typeof selected === "string") {
+        const requestId = beginProjectOpen();
         const metadata = await openProject(selected);
-        await loadProjectIntoWorkspace(metadata);
+        await loadProjectIntoWorkspace(metadata, { requestId });
       }
     } catch (error) {
       console.error("[Grimoire] project_open failed:", error);
       showToast(describeError(error));
     }
-  }, [loadProjectIntoWorkspace, showToast]);
+  }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
 
   /** Pick a project folder for repair without opening its database. */
   const handleChooseRecoveryProject = useCallback(async () => {
@@ -658,9 +761,10 @@ export function App() {
   }, [showToast]);
 
   const handleRecoveryRestored = useCallback(async (projectPath: string) => {
+    const requestId = beginProjectOpen();
     try {
       const metadata = await openProject(projectPath);
-      await loadProjectIntoWorkspace(metadata, { strict: true });
+      await loadProjectIntoWorkspace(metadata, { strict: true, requestId });
       // Clear the panel only after the project opened, so a failure keeps the
       // repair controls in front of the writer.
       setRecoveryPath(null);
@@ -669,15 +773,17 @@ export function App() {
       console.error("[Grimoire] restored project open failed:", error);
       showToast(`Backup restored, but the project did not open: ${describeError(error)}`);
     }
-  }, [loadProjectIntoWorkspace, showToast]);
+  }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
 
   const handleLoadDemo = useCallback(async () => {
+    // Claim before the first await, so a launch restore cannot publish over it.
+    const requestId = beginProjectOpen();
     setDemoLoading(true);
     try {
       const metadata = await openDemoProject();
       // Strict: the demo is seeded, so a vault that does not load is a failure.
       // It must not open an empty workspace that looks like a broken button.
-      await loadProjectIntoWorkspace(metadata, { strict: true });
+      await loadProjectIntoWorkspace(metadata, { strict: true, requestId });
       // Clear only after success, so a retry keeps its panel and label.
       setPickerError(null);
     } catch (error) {
@@ -689,7 +795,7 @@ export function App() {
     } finally {
       setDemoLoading(false);
     }
-  }, [loadProjectIntoWorkspace, showToast]);
+  }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
 
   // Search
   const handleSearch = useCallback(async () => {
@@ -896,6 +1002,23 @@ export function App() {
     dataReloadToken,
   );
 
+  // Keep the shell preferences across launches (#138).
+  useEffect(() => {
+    saveUiPrefs({ theme, focusMode, leftOpen, leftTab, rightCollapsed: coWriter.rightCollapsed });
+  }, [coWriter.rightCollapsed, focusMode, leftOpen, leftTab, theme]);
+
+  // Keep the last session across launches (#138). A project is saved only once
+  // it is open, so a failed open never hides the picker on the next start.
+  useEffect(() => {
+    if (!project) return;
+    saveUiPrefs({
+      lastProjectPath: project.projectPath,
+      lastItemId: activeItemId,
+      // The path can be reused by another project. This value tells them apart.
+      lastProjectCreatedAt: project.createdAt,
+    });
+  }, [activeItemId, project]);
+
   // ── Shell class ──
   const shellClassName = [
     "app-shell",
@@ -977,6 +1100,19 @@ export function App() {
                   <span>{bootError}</span>
                   <span className="project-picker-error-hint">
                     Project actions are disabled until this is resolved.
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {restoreError && (
+              <div className="project-picker-error" role="alert">
+                <AlertTriangle size={15} aria-hidden="true" />
+                <div>
+                  <strong>Your last project did not open.</strong>
+                  <span>{restoreError}</span>
+                  <span className="project-picker-error-hint">
+                    Choose a project below, or create a new one.
                   </span>
                 </div>
               </div>
@@ -1069,7 +1205,8 @@ export function App() {
                   {recentProjects.map(rp => (
                     <li key={rp.path} className="recent-project-item">
                       <button className="recent-project-button" type="button" onClick={async () => {
-                        try { await loadProjectIntoWorkspace(await openProject(rp.path)); }
+                        const requestId = beginProjectOpen();
+                        try { await loadProjectIntoWorkspace(await openProject(rp.path), { requestId }); }
                         catch (error) {
                           // Say WHY. A stale entry pointing at a moved or
                           // deleted folder is the common case, and "Could not

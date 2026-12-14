@@ -594,6 +594,13 @@ fn unrecorded_prepared_file(project_dir: &Path) -> Option<String> {
 /// record names. An unrelated `grimoire.restore-*` file is never adopted, and
 /// a record that cannot be honoured stops a new empty database from hiding the
 /// damaged one (#147).
+/// True when a restore record is on disk, so the next open may still adopt a
+/// prepared database file. Issue #138: a launch restore must not refuse a
+/// project whose live file is only missing because a restore was interrupted.
+pub fn has_pending_restore(project_dir: &Path) -> bool {
+    project_dir.join(RESTORE_RECORD_FILE).is_file()
+}
+
 pub fn finish_interrupted_restore(project_dir: &Path, live_path: &Path) -> CommandResult<()> {
     let record_path = project_dir.join(RESTORE_RECORD_FILE);
     if live_path.is_file() {

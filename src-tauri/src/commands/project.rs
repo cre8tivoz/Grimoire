@@ -704,9 +704,51 @@ fn build_staged_demo(
 }
 
 #[tauri::command]
-pub fn project_open(project_path: String) -> CommandResult<ProjectMetadata> {
+pub fn project_open(
+    project_path: String,
+    // Set by the launch restore (#138). A manual open sends none.
+    expected_created_at: Option<String>,
+) -> CommandResult<ProjectMetadata> {
     let project_dir = super::validate_project_dir(PathBuf::from(project_path))?;
     let metadata = super::read_metadata(&project_dir)?;
+    if let Some(expected) = expected_created_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        // Check the project before initialise_database: it can migrate, write a
+        // backup and rewrite metadata.json. An automatic open must not do that
+        // to a project the writer did not choose (#138 review).
+        if !metadata.created_at.trim().is_empty() && metadata.created_at != expected {
+            return Err(
+                "The folder holds a different project now. Open it from the recent list if you want it."
+                    .to_string(),
+            );
+        }
+        // A live file may be missing only because a restore was interrupted.
+        // That case is left to initialise_database, which adopts the prepared
+        // file. With no record, an empty database would hide lost writing.
+        let database_path = if Path::new(&metadata.database_path).is_relative() {
+            project_dir.join(&metadata.database_path)
+        } else {
+            PathBuf::from(&metadata.database_path)
+        };
+        // A truncated file is not a database either. Treat it as missing, so
+        // migrations do not write a fresh schema over it (#138 review).
+        let database_is_lost = database_path
+            .metadata()
+            .map(|file| !file.is_file() || file.len() == 0)
+            .unwrap_or(true);
+        if metadata.database_path != ":memory:"
+            && database_is_lost
+            && !super::backup::has_pending_restore(&project_dir)
+        {
+            return Err(
+                "The project database is missing or empty. Restore the project from a backup."
+                    .to_string(),
+            );
+        }
+    }
     super::initialise_database(&metadata, false)
 }
 
@@ -719,6 +761,107 @@ pub fn project_get_metadata(project_path: String) -> CommandResult<ProjectMetada
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder with metadata only, for the project_open identity tests.
+    fn temp_project(created_at: &str) -> (PathBuf, ProjectMetadata) {
+        let project_dir = std::env::temp_dir().join(format!(
+            "grimoire_open_identity_test_{}.grimoire",
+            crate::helpers::timestamp_nanos()
+        ));
+        fs::create_dir_all(&project_dir).unwrap();
+        let metadata = ProjectMetadata {
+            name: "Identity Test".to_string(),
+            app_version: "1.0.0".to_string(),
+            schema_version: super::super::schema::SCHEMA_VERSION,
+            project_path: project_dir.to_string_lossy().to_string(),
+            database_path: project_dir
+                .join("grimoire.sqlite")
+                .to_string_lossy()
+                .to_string(),
+            created_at: created_at.to_string(),
+            updated_at: created_at.to_string(),
+        };
+        super::write_metadata(&metadata).unwrap();
+        (project_dir, metadata)
+    }
+
+    #[test]
+    fn project_open_refuses_a_different_project_before_creating_a_database() {
+        let (project_dir, metadata) = temp_project("2026-01-01T00:00:00Z");
+
+        let err = project_open(
+            project_dir.to_string_lossy().to_string(),
+            Some("2026-02-02T00:00:00Z".to_string()),
+        )
+        .unwrap_err();
+
+        assert!(err.contains("different project"), "{err}");
+        assert!(
+            !Path::new(&metadata.database_path).exists(),
+            "a refused project must not get a new database"
+        );
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn project_open_does_not_replace_a_missing_database_with_an_empty_one() {
+        let (project_dir, metadata) = temp_project("2026-01-01T00:00:00Z");
+
+        let err = project_open(
+            project_dir.to_string_lossy().to_string(),
+            Some("2026-01-01T00:00:00Z".to_string()),
+        )
+        .unwrap_err();
+
+        assert!(err.contains("database is missing"), "{err}");
+        assert!(!Path::new(&metadata.database_path).exists());
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn project_open_refuses_an_empty_database_file() {
+        let (project_dir, metadata) = temp_project("2026-01-01T00:00:00Z");
+        fs::write(&metadata.database_path, "").unwrap();
+
+        let err = project_open(
+            project_dir.to_string_lossy().to_string(),
+            Some("2026-01-01T00:00:00Z".to_string()),
+        )
+        .unwrap_err();
+
+        assert!(err.contains("database is missing"), "{err}");
+        // Leave the file alone: a backup restore can replace it.
+        assert_eq!(fs::metadata(&metadata.database_path).unwrap().len(), 0);
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn project_open_with_the_expected_identity_opens_the_project() {
+        let (project_dir, metadata) = temp_project("2026-01-01T00:00:00Z");
+        // A real project already has its database. The manual open makes one.
+        project_open(project_dir.to_string_lossy().to_string(), None).unwrap();
+
+        let opened = project_open(
+            project_dir.to_string_lossy().to_string(),
+            Some("2026-01-01T00:00:00Z".to_string()),
+        )
+        .unwrap();
+
+        assert_eq!(opened.created_at, "2026-01-01T00:00:00Z");
+        assert!(Path::new(&metadata.database_path).is_file());
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn a_manual_open_still_creates_a_missing_database() {
+        // The picker sends no identity. That path keeps its old behaviour.
+        let (project_dir, metadata) = temp_project("2026-01-01T00:00:00Z");
+
+        project_open(project_dir.to_string_lossy().to_string(), None).unwrap();
+
+        assert!(Path::new(&metadata.database_path).is_file());
+        let _ = fs::remove_dir_all(&project_dir);
+    }
 
     #[test]
     fn project_create_rejects_an_existing_project_folder() {

@@ -40,9 +40,19 @@ export async function openDemoProject(): Promise<ProjectMetadata> {
 
 /**
  * Open an existing .grimoire project by its folder path.
+ *
+ * `expectedCreatedAt` belongs to the launch restore (#138): the backend then
+ * checks the folder still holds that project, and that its database exists,
+ * before it migrates or creates anything.
  */
-export async function openProject(projectPath: string): Promise<ProjectMetadata> {
-  return invoke<ProjectMetadata>("project_open", { projectPath });
+export async function openProject(
+  projectPath: string,
+  expectedCreatedAt?: string,
+): Promise<ProjectMetadata> {
+  return invoke<ProjectMetadata>("project_open", {
+    projectPath,
+    expectedCreatedAt: expectedCreatedAt ?? null,
+  });
 }
 
 /**

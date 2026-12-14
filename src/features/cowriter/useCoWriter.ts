@@ -1,5 +1,6 @@
 // src/features/cowriter/useCoWriter.ts
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { loadUiPrefs } from "../../app/prefs";
 import type { SearchChunkResult } from "../../app/vault";
 import type { AiProviderKind, AiProviderModelsResponse, AiProviderSettings } from "../../app/ai";
 import { cloudProvider, providerLabels } from "../../app/ai";
@@ -67,7 +68,8 @@ export function useCoWriter(
 
   // UI state
   const [openToolSectionSet, setOpenToolSectionSet] = useState<Set<ToolSectionId>>(new Set(["cowriter"]));
-  const [rightCollapsed, setRightCollapsed] = useState(false);
+  // Start from the last session (#138). App saves every later change.
+  const [rightCollapsed, setRightCollapsed] = useState(() => loadUiPrefs().rightCollapsed);
 
   const activeProviderIsCloud = activeProvider !== "ollama";
   const selectedModel = activeProviderSettings?.selectedModel ?? "";
