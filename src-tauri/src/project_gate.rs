@@ -24,8 +24,11 @@ const GATE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const GATE_TIMEOUT: Duration = Duration::from_millis(200);
 
-const BUSY_RESTORE: &str =
-    "The project is being restored from a backup. Try again when it finishes.";
+/// Reported while a restore owns the project. It says "busy" because the
+/// demo recovery path treats a busy or locked project as temporary and never
+/// rebuilds a folder under a live operation (#146 review).
+pub const BUSY_RESTORE: &str =
+    "The project is busy: a restore is in progress. Try again when it finishes.";
 const BUSY_WRITE: &str = "The project is busy: a save is still running. Try again in a moment.";
 
 #[derive(Default)]
@@ -237,6 +240,9 @@ pub(crate) fn restore_within(
     while state.readers > 0 || state.restoring {
         let Some(wait) = remaining_until(deadline) else {
             state.restore_waiting = state.restore_waiting.saturating_sub(1);
+            // A write that waited behind this restore may enter now. Without
+            // this wake-up it would sleep until its own timeout (#146 review).
+            gate.changed.notify_all();
             return Err(BUSY_WRITE.to_string());
         };
         let (next, _) = gate
@@ -353,9 +359,11 @@ mod tests {
         started_rx.recv().unwrap();
         assert!(restore_in_progress(&dir));
 
-        // Another command waits, then reports the restore.
+        // Another command waits, then reports the restore. The demo recovery
+        // path reads "busy", so the text must keep it.
         let error = shared(&dir).unwrap_err();
-        assert!(error.contains("restored"), "{error}");
+        assert!(error.contains("restore"), "{error}");
+        assert!(error.contains("busy"), "{error}");
 
         let _ = release_tx.send(());
         handle.join().unwrap();
@@ -392,6 +400,49 @@ mod tests {
         let _ = release_tx.send(());
         write.join().unwrap();
         drop(restore(&dir).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_timed_out_restore_lets_a_waiting_write_in() {
+        let dir = test_dir();
+        let holder = shared(&dir).unwrap();
+        let (restore_tx, restore_rx) = mpsc::channel();
+
+        let restorer = thread::spawn({
+            let dir = dir.clone();
+            move || {
+                let error = restore_within(&dir, Duration::from_millis(500)).unwrap_err();
+                restore_tx.send(error).unwrap();
+            }
+        });
+        thread::sleep(Duration::from_millis(50));
+
+        let (write_tx, write_rx) = mpsc::channel();
+        let waiter = thread::spawn({
+            let dir = dir.clone();
+            move || {
+                let permit = shared_within(&dir, Duration::from_secs(5)).unwrap();
+                write_tx.send(()).unwrap();
+                drop(permit);
+            }
+        });
+        thread::sleep(Duration::from_millis(50));
+        assert!(
+            write_rx.try_recv().is_err(),
+            "a write must wait while a restore is about to run"
+        );
+
+        // The restore gives up, and the waiting write must be released at once.
+        let error = restore_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(error.contains("busy"), "{error}");
+        write_rx
+            .recv_timeout(Duration::from_millis(500))
+            .expect("a timed-out restore must wake the waiting write");
+
+        drop(holder);
+        restorer.join().unwrap();
+        waiter.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
