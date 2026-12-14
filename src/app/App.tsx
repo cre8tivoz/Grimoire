@@ -159,8 +159,8 @@ export function App() {
   const [pickerParentDir, setPickerParentDir] = useState("");
   /** A failed reopen of the last project, with its reason, on the picker. */
   const [restoreError, setRestoreError] = useState<string | null>(null);
-  /** The demo open in flight, so a picker remount cannot start a second one. */
-  const demoOpenRef = useRef<Promise<string | null> | null>(null);
+  /** The shared backend demo open, so a remount cannot rebuild the demo. */
+  const demoMetadataRef = useRef<Promise<ProjectMetadata> | null>(null);
   /** A project folder chosen for repair, even when its live database cannot open. */
   const [recoveryPath, setRecoveryPath] = useState<string | null>(null);
 
@@ -795,36 +795,41 @@ export function App() {
   }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
 
   /** Opens the demo. Resolves null on success, or the reason it failed. */
-  const handleLoadDemo = useCallback((): Promise<string | null> => {
-    // One demo request at a time. The picker can unmount during a launch
-    // restore, and its loading flag goes with it: a second click must join the
-    // request that still runs, not start a second rebuild of a damaged demo.
-    if (demoOpenRef.current) return demoOpenRef.current;
-    const run = (async (): Promise<string | null> => {
-      // Claim before the first await, so a launch restore cannot publish over it.
-      const requestId = beginProjectOpen();
-      try {
-        const metadata = await openDemoProject();
-        // Strict: the demo is seeded, so a vault that does not load is a failure.
-        // It must not open an empty workspace that looks like a broken button.
-        await loadProjectIntoWorkspace(metadata, { strict: true, requestId });
-        return null;
-      } catch (error) {
-        console.error("[Grimoire] demo project open failed:", error);
-        // The view stays on the picker until the demo is fully open, so the
-        // reason and the retry stay in front of the writer (#157). The picker
-        // shows the reason; the toast repeats it for the writer who misses it.
-        const reason = describeError(error);
-        showToast(`Load Demo failed: ${reason}`);
-        return reason;
+  const handleLoadDemo = useCallback(async (): Promise<string | null> => {
+    // Each selection claims its own publish. The backend demo request is
+    // shared, so a picker that remounted during an open cannot start a second
+    // rebuild of a damaged demo. A selection that joins an old request still
+    // publishes with its own, newer claim.
+    const requestId = beginProjectOpen();
+    let request = demoMetadataRef.current;
+    if (!request) {
+      request = openDemoProject();
+      demoMetadataRef.current = request;
+      const clear = () => {
+        if (demoMetadataRef.current === request) demoMetadataRef.current = null;
+      };
+      void request.then(clear, clear);
+    }
+    try {
+      const metadata = await request;
+      // Strict: the demo is seeded, so a vault that does not load is a failure.
+      // It must not open an empty workspace that looks like a broken button.
+      const published = await loadProjectIntoWorkspace(metadata, { strict: true, requestId });
+      if (!published) {
+        // A newer open owns the screen. This selection must not report success
+        // for a workspace it did not publish.
+        return "Another project is opening. Click Load Demo again.";
       }
-    })();
-    demoOpenRef.current = run;
-    const clear = () => {
-      if (demoOpenRef.current === run) demoOpenRef.current = null;
-    };
-    void run.then(clear, clear);
-    return run;
+      return null;
+    } catch (error) {
+      console.error("[Grimoire] demo project open failed:", error);
+      // The view stays on the picker until the demo is fully open, so the
+      // reason and the retry stay in front of the writer (#157). The picker
+      // shows the reason; the toast repeats it for the writer who misses it.
+      const reason = describeError(error);
+      showToast(`Load Demo failed: ${reason}`);
+      return reason;
+    }
   }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
 
   // Search

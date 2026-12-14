@@ -271,6 +271,8 @@ export function useCoWriter(
     setCowriterAnswer("");
     setRetrievalResults([]);
     setAnswerWardHits([]);
+    // Clear the old warning too, so the next scan announces its own result.
+    setAnswerClicheHits([]);
     try {
       const canvasContext = activeItemContent.slice(0, 2000);
       const response = await chatWithVault(
@@ -397,6 +399,8 @@ export function useCoWriter(
     }
     onInsertText(cowriterAnswer);
     setCowriterAnswer("");
+    setAnswerWardHits([]);
+    setAnswerClicheHits([]);
     setCowriterStatus("Answer inserted into Canvas.");
   }, [cowriterAnswer, insertBlocked, onInsertText]);
 
@@ -419,8 +423,13 @@ export function useCoWriter(
 
   const handleRewriteClean = useCallback(async () => {
     if (!canUseNative || !projectPath || !cowriterAnswer) return;
+    const generation = projectGenerationRef.current;
     setCowriterState("working");
     setCowriterStatus("Rewriting clean…");
+    // Clear the old scan while the rewrite runs, so its result is not shown as
+    // the new answer's result.
+    setAnswerWardHits([]);
+    setAnswerClicheHits([]);
     try {
       const response = await chatWithVault(
         projectPath,
@@ -431,6 +440,8 @@ export function useCoWriter(
         undefined,
         0,
       );
+      // Never show project A's rewrite in project B's workspace.
+      if (projectGenerationRef.current !== generation) return;
       setCowriterAnswer(response.text);
       // The rewritten text is a new answer: show the scans that belong to it.
       setAnswerWardHits(response.wardHits);
@@ -438,6 +449,7 @@ export function useCoWriter(
       setCowriterState("success");
       setCowriterStatus("Rewritten clean.");
     } catch (err) {
+      if (projectGenerationRef.current !== generation) return;
       setCowriterState("failed");
       setCowriterStatus("Rewrite failed.");
       setCowriterError(String(err));
