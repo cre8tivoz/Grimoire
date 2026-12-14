@@ -92,7 +92,7 @@ check only where the Rust side changed, product builds only at release.
 
 ## Pull Requests
 
-Branch pattern: `sprintN/description` → PR → review → merge. No direct pushes to `main`.
+Branch pattern: `sprintN/description` → PR → review → merge. Prefer a pull request over a direct push to `main`. A direct push is allowed and still runs `verify`; see [Continuous Integration](#continuous-integration).
 
 Before opening a pull request, run:
 

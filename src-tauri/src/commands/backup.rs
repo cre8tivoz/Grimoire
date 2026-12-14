@@ -1211,6 +1211,36 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_restore_lets_a_pending_restore_finish() {
+        let (project_dir, metadata) = test_project();
+        let project_path = project_dir.to_string_lossy().to_string();
+        let backup = {
+            let connection = super::open_project_database(&project_path).unwrap();
+            insert_wing(&connection, "wing_restored", "Restored");
+            create_backup_from_connection(&connection, &project_dir, "manual").unwrap()
+        };
+        let backup_path = backups_dir(&project_dir).join(&backup.file_name);
+        let staged = stage_restored_database(&backup_path, &project_dir).unwrap();
+        leave_record(&project_dir, &staged, &backup.file_name);
+        fs::remove_file(&metadata.database_path).unwrap();
+
+        // Issue #138: the automatic open names the project it expects. A live
+        // file that is missing only because a restore was interrupted must not
+        // be refused as lost: the pending record completes it.
+        let opened = crate::commands::project::project_open(
+            project_path.clone(),
+            Some(metadata.created_at.clone()),
+        )
+        .unwrap();
+
+        assert_eq!(opened.created_at, metadata.created_at);
+        assert!(!project_dir.join(RESTORE_RECORD_FILE).exists());
+        let connection = Connection::open(&opened.database_path).unwrap();
+        assert_eq!(wing_names(&connection), vec!["Restored"]);
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
     fn an_unrecorded_prepared_file_is_never_adopted() {
         let (project_dir, metadata) = test_project();
         // A valid database with the prepared name, but no record names it.

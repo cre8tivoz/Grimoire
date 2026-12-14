@@ -529,15 +529,14 @@ export function App() {
     // A writer can click the picker while the backend is still waking up. That
     // choice is newer than the stored one, so the automatic open stands down.
     if (openRequestRef.current !== 0) return;
-    // A manual open that starts while this one waits wins.
-    const startedAt = openRequestRef.current;
     let cancelled = false;
     (async () => {
       try {
         // The backend checks that the folder still holds this project, and that
         // its database exists, before it migrates or creates anything (#138).
         const metadata = await openProject(lastPath, storedPrefs.lastProjectCreatedAt ?? undefined);
-        if (cancelled || openRequestRef.current !== startedAt) return;
+        // A manual open that started during the wait has raised the counter.
+        if (cancelled || openRequestRef.current !== 0) return;
         // Claim the publish only now: a manual open that started during the
         // metadata wait has already raised the counter.
         const requestId = beginProjectOpen();
