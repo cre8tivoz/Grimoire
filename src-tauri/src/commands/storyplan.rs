@@ -161,6 +161,26 @@ pub(crate) fn read_plan_detail(
     })
 }
 
+/// Every plan with its scenes and beats, newest first. The project export
+/// writes this, so a copy keeps the Story Plan (#142).
+pub(crate) fn read_all_plan_details(
+    connection: &Connection,
+) -> CommandResult<Vec<StoryPlanDetail>> {
+    let mut statement = connection
+        .prepare("SELECT id FROM story_plans ORDER BY updated_at DESC")
+        .map_err(|error| format!("Could not read story plans: {error}"))?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|error| format!("Could not read story plans: {error}"))?;
+
+    let mut details = Vec::new();
+    for row in rows {
+        let plan_id = row.map_err(|error| format!("Could not read story plans: {error}"))?;
+        details.push(read_plan_detail(connection, &plan_id)?);
+    }
+    Ok(details)
+}
+
 fn plan_id_for_scene(connection: &Connection, scene_id: &str) -> CommandResult<String> {
     connection
         .query_row(
