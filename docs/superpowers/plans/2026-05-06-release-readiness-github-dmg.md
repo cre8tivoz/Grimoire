@@ -1,14 +1,16 @@
 # Release Readiness + GitHub DMG Implementation Plan
 
 > _Historical milestone plan (completed). In this plan "Palace" is today's "Vault". The current roadmap is [README](../../../README.md)._
+>
+> **Signing was dropped on 2026-12-14 (issue #156).** No Apple Developer account exists, and signing will not happen. Task 6 below never ran and must not be executed. Do not ask for a certificate, a Team ID, notarization credentials or signing secrets. The live doc is [Unsigned macOS install](../../release/signing-notarization.md).
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Turn Grimoire from a local prototype into an open-source macOS app that can be built, tested, signed, notarized, and distributed as a GitHub Release DMG.
+**Goal:** Turn Grimoire from a local prototype into an open-source macOS app that can be built, tested, and distributed as a GitHub Release DMG.
 
-**Architecture:** Keep the app local-first and macOS-first, with Tauri producing the native bundle and GitHub Actions producing release artifacts. Split the work into product completion, automated verification, open-source hygiene, packaging, signing/notarization, and release operations so each phase can be tested independently.
+**Architecture:** Keep the app local-first and macOS-first, with Tauri producing the native bundle and GitHub Actions producing release artifacts. Split the work into product completion, automated verification, open-source hygiene, packaging, and release operations so each phase can be tested independently.
 
-**Tech Stack:** Tauri v2, Rust, React 19, TypeScript, Vite, SQLite, macOS Keychain, GitHub Actions, Apple Developer ID signing, Apple notarization, DMG distribution.
+**Tech Stack:** Tauri v2, Rust, React 19, TypeScript, Vite, SQLite, macOS Keychain, GitHub Actions, DMG distribution.
 
 ---
 
@@ -27,19 +29,19 @@
 - Local DMG artifact exists at `src-tauri/target/release/bundle/dmg/Grimoire_0.1.0_aarch64.dmg`.
 - Latest observed SHA-256: `9c0c7b074e5ddce7c2f023dfc98f86e0a913b2c1740cbc5ba5f76f4860b9f066`.
 - Gatekeeper check currently fails for public distribution: `spctl` reports `rejected` and `source=no usable signature`.
-- Current Tauri config bundles `app` by default, has empty `bundle.icon`, and does not yet carry release signing/notarization configuration.
+- Current Tauri config bundles `app` by default and has empty `bundle.icon`. It carries no signing configuration, which is out of scope.
 - QA logs still show onboarding retest pending, many manual interaction checks pending, and Ollama/Co-Writer as partial.
 - Product decision on 2026-05-06: cloud BYOK providers must ship as stable in v0.1.0 so users without local models still have an AI option.
 
 ## Current Distribution Decision
 
-As of 2026-05-06, the project does not have an Apple Developer account. The near-term release target is therefore an unsigned community DMG published through GitHub Releases with clear Gatekeeper instructions. Developer ID signing and notarization remain the recommended future path for low-friction public installation.
+The release target is an unsigned community DMG published through GitHub Releases with clear Gatekeeper instructions. Developer ID signing and notarization are out of scope, by decision. See [Unsigned macOS install](../../release/signing-notarization.md).
 
 ## Release Decision Gates
 
 - A local unsigned DMG is enough for developer testing.
-- A public GitHub DMG should be Developer ID signed and notarized to avoid default macOS Gatekeeper rejection.
-- Signing/notarization requires human-owned Apple credentials and cannot be fully completed by Codex without those secrets.
+- The public GitHub DMG is ad-hoc signed and unsigned, so Gatekeeper rejects it on first launch. Users clear the quarantine flag once.
+- Signing and notarization need human-owned Apple credentials. Grimoire has none and will not get any, so these gates are closed for good.
 - GitHub publishing requires a target repository and GitHub authentication/secrets.
 
 ## File Map
@@ -48,7 +50,7 @@ As of 2026-05-06, the project does not have an Apple Developer account. The near
 - Modify: `src/styles/global.css` for layout, focus, contrast, responsive desktop behavior, and onboarding polish.
 - Modify: `src-tauri/src/main.rs` for native commands, project open/create, export hardening, and testable helpers.
 - Modify: `src-tauri/src/ai/mod.rs` and possibly split provider adapters if provider code keeps growing.
-- Modify: `src-tauri/tauri.conf.json` for DMG targets, icons, bundle metadata, macOS signing settings, and CSP hardening.
+- Modify: `src-tauri/tauri.conf.json` for DMG targets, icons, bundle metadata, and CSP hardening.
 - Modify: `src-tauri/Cargo.toml` for license, repository, and package metadata.
 - Modify: `package.json` for build/test/package/release scripts.
 - Create: `LICENSE`.
@@ -166,7 +168,7 @@ As of 2026-05-06, the project does not have an Apple Developer account. The near
   Use a browser-level smoke test for the Vite app to verify the shell renders, onboarding appears for a fresh browser profile, and core controls are present.
 
 - [ ] **Step 4: Add release QA doc.**
-  Track automated test output, DMG build output, codesign/notarization checks, and first-install checks on a clean Mac account.
+  Track automated test output, DMG build output, signature checks (expected `rejected`), and first-install checks on a clean Mac account.
 
 - [ ] **Step 5: Verify.**
   Run: `npm run verify`
@@ -197,21 +199,20 @@ As of 2026-05-06, the project does not have an Apple Developer account. The near
   Run: `hdiutil verify <path-to-dmg>`
   Expected: verification succeeds.
 
-## Task 6: Signing And Notarization
+## Task 6: Signing And Notarization (DROPPED)
+
+> **Dropped 2026-12-14 (issue #156).** This task never ran and must not be executed. See [Unsigned macOS install](../../release/signing-notarization.md).
 
 **Files:**
 - Modify: `src-tauri/tauri.conf.json`
 - Create: `docs/release/signing-notarization.md`
 - Modify: `.github/workflows/release.yml`
 
-- [ ] **Step 1: Confirm Apple prerequisites.**
-  Required human inputs: Apple Developer Program membership, Developer ID Application certificate, Team ID, notarization credentials, and a GitHub repository secret strategy.
+- [x] ~~**Step 1: Confirm Apple prerequisites.**~~ Dropped. No Apple account, certificate, Team ID or notarization credentials are needed or wanted.
 
-- [ ] **Step 2: Document local signing verification.**
-  Commands should include `security find-identity -v -p codesigning`, `codesign --verify --deep --strict --verbose=2`, and `spctl -a -vvv`.
+- [x] **Step 2: Document signature verification.** Done for the unsigned path in [Unsigned macOS install](../../release/signing-notarization.md). Commands are `codesign -dv` and `spctl -a -vvv`. Expected result: `rejected`, `source=no usable signature`.
 
-- [ ] **Step 3: Configure Tauri signing for macOS.**
-  Store certificate and password only in the developer keychain locally or GitHub Secrets in CI.
+- [x] ~~**Step 3: Configure Tauri signing for macOS.**~~ Dropped. The macOS build stays ad-hoc signed.
 
 - [ ] **Step 4: Configure notarization.**
   Use Apple notary credentials from secrets. Notarize the exact DMG intended for release and staple the ticket where supported.
@@ -301,15 +302,13 @@ As of 2026-05-06, the project does not have an Apple Developer account. The near
   Publish only after release notes, checksums, artifacts, and install instructions are verified.
 
 - [ ] **Step 5: Archive release evidence.**
-  Record artifact names, checksums, notarization status, test output summaries, and known limitations in `docs/qa/release-qa.md`.
+  Record artifact names, checksums, signature status (expected `rejected`), test output summaries, and known limitations in `docs/qa/release-qa.md`.
 
 ## Minimal Human Inputs Needed
 
 - GitHub repository owner/name and push permission.
 - Open-source license choice. Resolved 2026-05-06: MIT.
-- Apple Developer Program account for trusted public DMG distribution.
-- Developer ID Application certificate or CI signing certificate export.
-- Apple notarization credentials, preferably App Store Connect API key configured as GitHub Secrets.
+- ~~Apple Developer Program account, Developer ID Application certificate, notarization credentials, App Store Connect API key.~~ Not needed and not wanted. See [Unsigned macOS install](../../release/signing-notarization.md).
 - Product decision: whether v0.1.0 ships cloud BYOK as stable, experimental, or hidden. Resolved 2026-05-06: stable.
 
 ## Recommended Execution Order

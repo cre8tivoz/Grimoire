@@ -33,17 +33,18 @@ Grab the latest build from [GitHub Releases](https://github.com/cre8tivoz/Grimoi
 ### Windows
 
 1. Download the `Grimoire_*_x64-setup.exe` installer.
-2. Double-click it. Windows SmartScreen may pause and say it doesn't recognise the app — that's expected for a community build that isn't code-signed yet.
+2. Double-click it. Windows SmartScreen may pause and say it doesn't recognise the app — that's expected for a community build that is not code-signed.
 3. Click **More info → Run anyway**, then follow the installer.
 4. Launch Grimoire from the Start menu.
 
 ### macOS
 
-1. Download the `.dmg` from the latest release.
+1. Download `Grimoire_universal.dmg` from the latest release. One DMG runs on Apple Silicon and Intel Macs.
 2. Open it and drag **Grimoire** to **Applications**.
-3. Launch Grimoire. If Gatekeeper blocks the first open, head to **System Settings → Privacy & Security** and click **Open Anyway** (or use the included **Unlock-Grimoire.command** helper).
+3. Open Grimoire once. macOS blocks it — that is expected. Then open **System Settings → Privacy & Security**, find the Grimoire line near the bottom, and click **Open Anyway**.
+5. If macOS says the app is damaged, double-click **Unlock-Grimoire.command** in the DMG, or run `xattr -dr com.apple.quarantine /Applications/Grimoire.app` in Terminal.
 
-These are unsigned community builds, so your OS will ask you to confirm you trust them — only open Grimoire if you trust the release source. Code signing is on the roadmap.
+The macOS and Windows builds are unsigned community builds. Your OS will ask you to confirm that you trust them, so only open Grimoire if you trust the release source. Signing and notarization are not planned. See [Unsigned macOS install](docs/release/signing-notarization.md) for the full steps.
 
 ## First Launch
 
