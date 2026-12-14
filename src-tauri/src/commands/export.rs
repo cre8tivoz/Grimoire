@@ -190,9 +190,7 @@ pub fn manuscript_export(request: ManuscriptExportRequest) -> CommandResult<Expo
 
     let ext = "md";
     let safe_filename = sanitize_filename(&request.project_name);
-    let file_path = export_dir.join(format!(
-        "grimoire-manuscript-{safe_filename}.{ext}"
-    ));
+    let file_path = export_dir.join(format!("grimoire-manuscript-{safe_filename}.{ext}"));
     if !is_safe_export_path(&export_dir, &file_path) {
         return Err("Export path traversal detected.".to_string());
     }
@@ -260,7 +258,10 @@ pub fn reorder_item(request: ItemReorderRequest) -> CommandResult<VaultTreeRespo
 }
 
 pub fn is_safe_export_path(export_dir: &Path, file_path: &Path) -> bool {
-    if file_path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    if file_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         return false;
     }
     if let Ok(canonical_export) = export_dir.canonicalize() {
@@ -288,7 +289,8 @@ fn sanitize_filename(value: &str) -> String {
             }
         })
         .collect();
-    let trimmed = cleaned.trim_matches(|character| character == '-' || character == '_' || character == '.');
+    let trimmed =
+        cleaned.trim_matches(|character| character == '-' || character == '_' || character == '.');
     if trimmed.is_empty() {
         "untitled".to_string()
     } else {

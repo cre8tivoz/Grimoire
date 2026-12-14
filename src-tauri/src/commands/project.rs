@@ -22,8 +22,12 @@ pub fn project_create(request: ProjectCreateRequest) -> CommandResult<ProjectMet
         // filesystems where leading or trailing spaces are valid.
         Some(path) if !path.trim().is_empty() => {
             let p = PathBuf::from(path);
-            if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-                return Err("Parent directory path cannot contain path traversal ('..').".to_string());
+            if p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(
+                    "Parent directory path cannot contain path traversal ('..').".to_string(),
+                );
             }
             p
         }
@@ -360,9 +364,10 @@ fn open_or_create_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMe
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             Err(not_demo_error(project_dir))
         }
-        Ok(_) if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE))
-            && is_regular_file(&project_dir.join(CREATE_LOCK_FILE))
-            && lock_is_held(&project_dir.join(CREATE_LOCK_FILE)) =>
+        Ok(_)
+            if !is_regular_file(&project_dir.join(DEMO_MARKER_FILE))
+                && is_regular_file(&project_dir.join(CREATE_LOCK_FILE))
+                && lock_is_held(&project_dir.join(CREATE_LOCK_FILE)) =>
         {
             Err(creation_in_progress_error(project_dir))
         }
@@ -582,10 +587,7 @@ fn publish_demo_dir(
 ///
 /// `Ok(None)` means the platform cannot do the move in one step.
 #[cfg(target_os = "linux")]
-fn rename_no_replace(
-    from: &std::path::Path,
-    to: &std::path::Path,
-) -> std::io::Result<Option<()>> {
+fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<Option<()>> {
     use std::os::unix::ffi::OsStrExt;
     let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())
         .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
@@ -620,10 +622,7 @@ fn rename_no_replace(
 ///
 /// `Ok(None)` means the platform cannot do the move in one step.
 #[cfg(target_os = "macos")]
-fn rename_no_replace(
-    from: &std::path::Path,
-    to: &std::path::Path,
-) -> std::io::Result<Option<()>> {
+fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<Option<()>> {
     use std::os::unix::ffi::OsStrExt;
     let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())
         .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
@@ -646,10 +645,7 @@ fn rename_no_replace(
 ///
 /// `Ok(None)` means the platform cannot do the move in one step.
 #[cfg(windows)]
-fn rename_no_replace(
-    from: &std::path::Path,
-    to: &std::path::Path,
-) -> std::io::Result<Option<()>> {
+fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<Option<()>> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
     let from_wide: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -671,10 +667,7 @@ fn rename_no_replace(
 ///
 /// `Ok(None)` means the platform cannot do the move in one step.
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn rename_no_replace(
-    from: &std::path::Path,
-    to: &std::path::Path,
-) -> std::io::Result<Option<()>> {
+fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<Option<()>> {
     let _ = (from, to);
     Ok(None)
 }
@@ -831,7 +824,10 @@ mod tests {
         fs::hard_link(&target, project_dir.join(CREATE_LOCK_FILE)).unwrap();
 
         let err = acquire_create_lock(&project_dir).unwrap_err();
-        assert!(err.contains("more than one link"), "unexpected error: {err}");
+        assert!(
+            err.contains("more than one link"),
+            "unexpected error: {err}"
+        );
         assert_eq!(fs::read_to_string(&target).unwrap(), "user notes");
 
         let _ = fs::remove_dir_all(&temp_dir);
@@ -912,7 +908,10 @@ mod tests {
             parent_dir: Some(temp_dir.to_string_lossy().to_string()),
         };
         project_create(request).unwrap();
-        assert!(temp_dir.join("Retry.grimoire").join("metadata.json").is_file());
+        assert!(temp_dir
+            .join("Retry.grimoire")
+            .join("metadata.json")
+            .is_file());
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
@@ -1105,8 +1104,7 @@ mod tests {
         assert!(project_dir.join(DEMO_MARKER_FILE).is_file());
 
         // Inspect the database before reopening can repair its stored paths.
-        let connection =
-            rusqlite::Connection::open(project_dir.join("grimoire.sqlite")).unwrap();
+        let connection = rusqlite::Connection::open(project_dir.join("grimoire.sqlite")).unwrap();
         let stored_path: String = connection
             .query_row(
                 "SELECT value FROM project_metadata WHERE key = 'project_path'",
@@ -1147,8 +1145,7 @@ mod tests {
         let rebuilt = open_or_create_demo(&project_dir).unwrap();
 
         assert_eq!(rebuilt.name, DEMO_PROJECT_NAME);
-        let connection =
-            rusqlite::Connection::open(project_dir.join("grimoire.sqlite")).unwrap();
+        let connection = rusqlite::Connection::open(project_dir.join("grimoire.sqlite")).unwrap();
         let items: i64 = connection
             .query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
             .unwrap();
