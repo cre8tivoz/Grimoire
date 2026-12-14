@@ -175,6 +175,8 @@ export function App() {
   const { ask: askText, dialog: promptDialog } = usePromptDialog();
   /** Current project path, read after an async prompt to catch a project switch. */
   const activeProjectPathRef = useRef("");
+  /** Numbers project opens, so a slow open cannot replace a newer one. */
+  const openRequestRef = useRef(0);
   useEffect(() => { activeProjectPathRef.current = project?.projectPath ?? ""; }, [project]);
 
   // The recovery dialog closes on Escape, like the other dialogs.
@@ -349,6 +351,11 @@ export function App() {
     metadata: ProjectMetadata,
     options?: { strict?: boolean; restoreItemId?: string },
   ) => {
+    // Two opens can overlap: a manual choice and the launch restore. A newer
+    // open wins, so a slow tree read cannot replace the project the writer
+    // just chose (#138 review).
+    const requestId = openRequestRef.current + 1;
+    openRequestRef.current = requestId;
     // The editor must read the database behind this open, even when the path
     // and selected item did not change (recovery, restore).
     loadedKeyRef.current = "";
@@ -360,15 +367,24 @@ export function App() {
     try {
       tree = await loadVaultTree(metadata.projectPath);
     } catch (error) {
+      // A newer open owns the screen now: its result is the one on show.
+      if (openRequestRef.current !== requestId) return;
       // A project with no tree is valid. A strict caller needs the reason.
       if (options?.strict) throw error;
     }
+    if (openRequestRef.current !== requestId) return;
     setProject(metadata);
     setView("workspace");
     // A project opened, so any failure note from the last launch is stale.
     setRestoreError(null);
-    recordRecentProject(metadata);
-    setRecentProjects(getRecentProjects());
+    try {
+      recordRecentProject(metadata);
+      setRecentProjects(getRecentProjects());
+    } catch (error) {
+      // The recent list is bookkeeping. A full or blocked store must not undo
+      // a project that already has its tree (#138 review).
+      console.warn("[Grimoire] could not update the recent projects list:", error);
+    }
     // A quiet safety copy. Failure must not stop the writer from opening the
     // project; the Backups section in Settings shows any real error.
     void createSessionBackup(metadata.projectPath).catch((error) => {
@@ -484,11 +500,23 @@ export function App() {
     restoreTriedRef.current = true;
     const lastPath = storedPrefs.lastProjectPath;
     if (!lastPath) return;
+    // A manual open that starts while this one waits wins.
+    const startedAt = openRequestRef.current;
     let cancelled = false;
     (async () => {
       try {
         const metadata = await openProject(lastPath);
-        if (cancelled) return;
+        if (cancelled || openRequestRef.current !== startedAt) return;
+        // The folder can hold a different project now than on the last launch.
+        // Do not adopt it unseen: the writer did not choose this one.
+        const storedCreatedAt = storedPrefs.lastProjectCreatedAt;
+        if (storedCreatedAt && metadata.createdAt && metadata.createdAt !== storedCreatedAt) {
+          saveUiPrefs({ lastProjectPath: null, lastItemId: null, lastProjectCreatedAt: null });
+          setRestoreError(
+            `The folder for your last project holds a different project now (${compactPath(lastPath)}). Open it from the recent list if you want it.`,
+          );
+          return;
+        }
         await loadProjectIntoWorkspace(metadata, {
           strict: true,
           restoreItemId: storedPrefs.lastItemId ?? undefined,
@@ -496,14 +524,20 @@ export function App() {
       } catch (error) {
         if (cancelled) return;
         console.warn("[Grimoire] last project did not open:", lastPath, error);
-        saveUiPrefs({ lastProjectPath: null, lastItemId: null });
+        saveUiPrefs({ lastProjectPath: null, lastItemId: null, lastProjectCreatedAt: null });
         setRestoreError(
           `Grimoire could not open your last project (${compactPath(lastPath)}). ${describeError(error)}`,
         );
       }
     })();
     return () => { cancelled = true; };
-  }, [loadProjectIntoWorkspace, storedPrefs.lastItemId, storedPrefs.lastProjectPath, tauriState]);
+  }, [
+    loadProjectIntoWorkspace,
+    storedPrefs.lastItemId,
+    storedPrefs.lastProjectCreatedAt,
+    storedPrefs.lastProjectPath,
+    tauriState,
+  ]);
 
   // Load active item
   useEffect(() => {
@@ -945,7 +979,12 @@ export function App() {
   // it is open, so a failed open never hides the picker on the next start.
   useEffect(() => {
     if (!project) return;
-    saveUiPrefs({ lastProjectPath: project.projectPath, lastItemId: activeItemId });
+    saveUiPrefs({
+      lastProjectPath: project.projectPath,
+      lastItemId: activeItemId,
+      // The path can be reused by another project. This value tells them apart.
+      lastProjectCreatedAt: project.createdAt,
+    });
   }, [activeItemId, project]);
 
   // ── Shell class ──

@@ -922,6 +922,96 @@ describe("App Header and Panel Accessibility", () => {
     }));
   });
 
+  it("does not adopt a different project that now sits in the last folder", async () => {
+    localStorage.setItem("grimoire.ui.prefs", JSON.stringify({
+      theme: "dark",
+      lastProjectPath: "/test/reused.grimoire",
+      lastItemId: "item-1",
+      lastProjectCreatedAt: "2026-01-01T00:00:00Z",
+    }));
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "project_open") return Promise.resolve({
+        name: "A Different Book",
+        appVersion: "0.4.0-beta.1",
+        schemaVersion: 1,
+        projectPath: "/test/reused.grimoire",
+        databasePath: "/test/reused.grimoire/db.sqlite",
+        createdAt: "2026-06-01T00:00:00Z",
+        updatedAt: "2026-06-01T00:00:00Z",
+      });
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+
+    // The path is the same, the project is not. Nothing of it is shown or saved.
+    expect(await screen.findByText("Your last project did not open.")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("holds a different project");
+    expect(screen.queryByRole("button", { name: "Create root wing" })).not.toBeInTheDocument();
+  });
+
+  it("does not let a slow launch restore replace a project the writer opened", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("grimoire.ui.prefs", JSON.stringify({
+      theme: "dark",
+      lastProjectPath: "/test/old_tale.grimoire",
+      lastItemId: "item-2",
+    }));
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    let releaseTree: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { releaseTree = resolve; });
+    let held = false;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_open") return {
+        name: "Old Tale",
+        appVersion: "0.4.0-beta.1",
+        schemaVersion: 1,
+        projectPath: "/test/old_tale.grimoire",
+        databasePath: "/test/old_tale.grimoire/db.sqlite",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      };
+      if (cmd === "db_get_vault_tree" && !held) {
+        held = true;
+        await gate;
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+    // The launch restore waits on its tree read.
+    await waitFor(() => expect(held).toBe(true));
+
+    // The writer opens the demo in the meantime.
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+    expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
+    expect(screen.getByText("Grimoire Demo")).toBeInTheDocument();
+
+    // The old read finishes late. It must not take the screen back.
+    await act(async () => { releaseTree(); });
+    await waitFor(() => expect(screen.getByText("Grimoire Demo")).toBeInTheDocument());
+    expect(screen.queryByText("Old Tale")).not.toBeInTheDocument();
+  });
+
+  it("opens the project even when the recent list cannot be written", async () => {
+    const user = userEvent.setup();
+    const original = Storage.prototype.setItem.bind(localStorage);
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation((key: string, value: string) => {
+      if (key === "grimoire.recent.projects") throw new Error("QuotaExceededError");
+      return original(key, value);
+    });
+    try {
+      render(<App />);
+      await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+
+      // The recent list is bookkeeping. Its failure must not keep the picker.
+      expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("keeps the window open when the last edit fails to save", async () => {
     const user = userEvent.setup();
     const editor = await openDemoWithTwoItems(user);

@@ -25,6 +25,7 @@ describe("ui preferences", () => {
       rightCollapsed: true,
       lastProjectPath: "/books/old_tale.grimoire",
       lastItemId: "item-7",
+      lastProjectCreatedAt: "2026-01-02T03:04:05Z",
     });
 
     expect(loadUiPrefs()).toEqual({
@@ -35,6 +36,7 @@ describe("ui preferences", () => {
       rightCollapsed: true,
       lastProjectPath: "/books/old_tale.grimoire",
       lastItemId: "item-7",
+      lastProjectCreatedAt: "2026-01-02T03:04:05Z",
     });
   });
 
@@ -53,10 +55,20 @@ describe("ui preferences", () => {
   });
 
   it("clears the last project without touching the other keys", () => {
-    saveUiPrefs({ theme: "ivory", lastProjectPath: "/books/a.grimoire", lastItemId: "item-3" });
-    saveUiPrefs({ lastProjectPath: null, lastItemId: null });
+    saveUiPrefs({
+      theme: "ivory",
+      lastProjectPath: "/books/a.grimoire",
+      lastItemId: "item-3",
+      lastProjectCreatedAt: "2026-01-02T03:04:05Z",
+    });
+    saveUiPrefs({ lastProjectPath: null, lastItemId: null, lastProjectCreatedAt: null });
 
-    expect(loadUiPrefs()).toMatchObject({ theme: "ivory", lastProjectPath: null, lastItemId: null });
+    expect(loadUiPrefs()).toMatchObject({
+      theme: "ivory",
+      lastProjectPath: null,
+      lastItemId: null,
+      lastProjectCreatedAt: null,
+    });
   });
 
   it("falls back to the defaults for a damaged record", () => {

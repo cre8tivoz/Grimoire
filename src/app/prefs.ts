@@ -23,6 +23,11 @@ export type UiPrefs = {
   lastProjectPath: string | null;
   /** The item the Canvas showed in that project. */
   lastItemId: string | null;
+  /**
+   * The creation time of that project. The path can be reused by a different
+   * project, so this value proves the folder still holds the same one.
+   */
+  lastProjectCreatedAt: string | null;
 };
 
 export const UI_PREFS_KEY = "grimoire.ui.prefs";
@@ -35,6 +40,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   rightCollapsed: false,
   lastProjectPath: null,
   lastItemId: null,
+  lastProjectCreatedAt: null,
 };
 
 function readBoolean(value: unknown, fallback: boolean): boolean {
@@ -61,6 +67,7 @@ export function normaliseUiPrefs(raw: unknown): UiPrefs {
     rightCollapsed: readBoolean(source.rightCollapsed, DEFAULT_UI_PREFS.rightCollapsed),
     lastProjectPath: readPath(source.lastProjectPath),
     lastItemId: readPath(source.lastItemId),
+    lastProjectCreatedAt: readPath(source.lastProjectCreatedAt),
   };
 }
 
