@@ -1,11 +1,13 @@
 name: CI
 
-# Cheap checks run on Linux only, for pull requests, pushes to main, tags and
-# manual runs — $0.006/min against this account's allowance, versus $0.062/min
-# for a macOS 3-core runner and $0.01 for Windows. The old macOS/Windows matrix
-# ran on every PR push and every merge, and release.yml bundled a DMG on every
-# push to main: one morning of Dependabot merges cost ~$10. Product-OS builds
-# now happen only on a tag or a manual run.
+# The gate runs on the Linux runner, for pull requests, pushes to main, tags
+# and manual runs — $0.006/min against this account's allowance, versus
+# $0.062/min for a macOS 3-core runner and $0.01 for Windows. One Windows
+# compile check is added on a pull request that changes the Rust side (#143);
+# everything else stays on Linux. The old macOS/Windows matrix ran on every PR
+# push and every merge, and release.yml bundled a DMG on every push to main:
+# one morning of Dependabot merges cost ~$10. Product builds now happen only on
+# a tag or a manual run.
 #
 # A push to main runs `verify` too (issue #158). A direct push, or a merge made
 # while checks were red, is then still checked, and the red run is visible on
@@ -33,6 +35,40 @@ permissions:
   contents: read
 
 jobs:
+  # Which files a pull request changes decides whether the Windows compile
+  # check is worth its runner (issue #143). This job runs on the cheap Linux
+  # runner for a few seconds. A missing base ref fails open: the check runs,
+  # because a skipped Windows check is worse than a paid one.
+  scope:
+    name: scope
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.changed.outputs.windows }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the changed paths
+        id: changed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if ! git diff --name-only "origin/$BASE_REF...HEAD" > changed.txt; then
+            echo "Could not diff against origin/$BASE_REF. Running the Windows check."
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if grep -qE '^(src-tauri/|\.github/workflows/)' changed.txt; then
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "windows=false" >> "$GITHUB_OUTPUT"
+          fi
+
   verify:
     name: verify
     runs-on: ubuntu-latest
@@ -99,4 +135,48 @@ jobs:
 
       - name: Clippy (deny warnings)
         run: cargo clippy --all-targets -- -D warnings
+        working-directory: src-tauri
+
+  # The Linux job cannot compile Windows-only code (cfg(windows) paths, the
+  # windows crate, the WebView2 imports). A break there used to appear only at
+  # tag time, in release.yml, after the pull request was merged (#101, #143).
+  # This is a compile check, not a test run: it takes the same minutes as a
+  # cold build and no longer. Swatinem/rust-cache keeps the usual cost near
+  # $0.05 a pull request at the $0.01/min Windows price.
+  windows-check:
+    name: windows-compile
+    needs: scope
+    if: needs.scope.outputs.windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      # `cargo check` reads tauri.conf.json, whose frontendDist is ../dist.
+      # The build must exist before the Rust check runs.
+      - name: Install frontend dependencies
+        run: npm ci
+        timeout-minutes: 8
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Check the Windows build
+        run: cargo check
         working-directory: src-tauri
