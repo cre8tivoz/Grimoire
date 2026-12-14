@@ -1036,6 +1036,33 @@ describe("App Header and Panel Accessibility", () => {
     expect(screen.queryByText("Old Tale")).not.toBeInTheDocument();
   });
 
+  it("saves the project, the item and the panel state for the next launch", async () => {
+    const user = userEvent.setup();
+    await openDemoWithTwoItems(user);
+    await user.click(screen.getByTitle("Chapter 2"));
+    await waitFor(() => expect(screen.getByLabelText("Editor")).toHaveValue("Second body"));
+
+    await user.click(screen.getByLabelText("Collapse Co-Writer"));
+    await user.click(screen.getByLabelText("Switch to light theme"));
+    await user.click(screen.getByLabelText("Collapse Vault panel"));
+
+    // The save half of #138: a regression here would leave the reopen tests
+    // green while the app forgot everything on quit.
+    await waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem("grimoire.ui.prefs") ?? "{}");
+      expect(stored).toMatchObject({
+        theme: "ivory",
+        focusMode: false,
+        leftOpen: false,
+        leftTab: "vault",
+        rightCollapsed: true,
+        lastProjectPath: "/test/demo.grimoire",
+        lastItemId: "item-2",
+        lastProjectCreatedAt: expect.any(String),
+      });
+    });
+  });
+
   it("stands down when the writer clicks before the backend wakes", async () => {
     const user = userEvent.setup();
     localStorage.setItem("grimoire.ui.prefs", JSON.stringify({
