@@ -39,10 +39,21 @@ pub fn claim(app_data_dir: &Path) -> io::Result<Option<InstanceLock>> {
         .open(&path)?;
     match file.try_lock_exclusive() {
         Ok(()) => Ok(Some(InstanceLock { _file: file })),
-        // `fs2` reports a held lock as WouldBlock on every platform.
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) if is_lock_contention(&error) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// A held lock is not the same error kind on every platform: Windows reports
+/// `ERROR_LOCK_VIOLATION`, which recent Rust versions map to `Uncategorized`
+/// rather than `WouldBlock`. Compare the error `fs2` itself defines, so a
+/// second process is recognised on both supported systems.
+fn is_lock_contention(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::WouldBlock {
+        return true;
+    }
+    let contended = fs2::lock_contended_error();
+    error.raw_os_error().is_some() && error.raw_os_error() == contended.raw_os_error()
 }
 
 #[cfg(test)]
@@ -74,6 +85,16 @@ mod tests {
         drop(first);
         assert!(claim(&dir).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_held_lock_is_recognised_by_the_fs2_error() {
+        // The Windows path does not report WouldBlock. Every platform must map
+        // the error `fs2` defines for a held lock to a contention result.
+        assert!(is_lock_contention(&fs2::lock_contended_error()));
+        assert!(!is_lock_contention(&io::Error::from(
+            io::ErrorKind::NotFound
+        )));
     }
 
     #[test]
