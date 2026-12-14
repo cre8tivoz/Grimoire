@@ -131,6 +131,17 @@ describe("VaultTree", () => {
     expect(onSelectItem).not.toHaveBeenCalled();
   });
 
+  it("activates the delete button with the keyboard", async () => {
+    const user = userEvent.setup();
+    const onDeleteItem = vi.fn();
+    render(<VaultTree tree={treeWithItems} activeItemId="" expandedNodeIds={new Set(["w1", "h1", "r1", "d1"])} onArchiveItem={noop} onDeleteItem={onDeleteItem} onCreateNode={noop} onToggle={noop} onSelectItem={noop} />);
+
+    screen.getByLabelText("Delete Alice").focus();
+    await user.keyboard("{Enter}");
+
+    expect(onDeleteItem).toHaveBeenCalledWith("i1");
+  });
+
   it("shows create buttons for branches with matching title tooltips", () => {
     render(<VaultTree tree={treeWithItems} activeItemId="" expandedNodeIds={new Set(["w1"])} onArchiveItem={noop} onDeleteItem={noop} onCreateNode={noop} onToggle={noop} onSelectItem={noop} />);
     const newHallBtn = screen.getByLabelText("New Hall in Act One");

@@ -145,25 +145,34 @@ pub fn db_archive_item(request: ItemArchiveRequest) -> CommandResult<VaultTreeRe
 
 #[tauri::command]
 pub fn db_delete_item(request: ItemDeleteRequest) -> CommandResult<VaultTreeResponse> {
-    let connection = open_project_database(&request.project_path)?;
-    clear_item_chunks(&connection, &request.item_id)?;
+    let mut connection = open_project_database(&request.project_path)?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("Could not start the item delete: {error}"))?;
+    clear_item_chunks(&transaction, &request.item_id)?;
 
     // A Story Plan scene can link to this item. Drop the link, so the plan does
-    // not point at an id that no longer exists.
-    connection
+    // not point at an id that no longer exists. Keep this in the same
+    // transaction as the delete: a failure must not leave the item without its
+    // links.
+    transaction
         .execute(
             "UPDATE story_scenes SET linked_item_id = NULL, updated_at = ?1 WHERE linked_item_id = ?2",
             params![timestamp(), request.item_id],
         )
         .map_err(|error| format!("Could not clear the item link from Story Plan scenes: {error}"))?;
 
-    connection
+    let deleted = transaction
         .execute("DELETE FROM items WHERE id = ?1", params![request.item_id])
         .map_err(|error| format!("Could not delete Vault item: {error}"))?;
 
-    if connection.changes() == 0 {
+    if deleted == 0 {
         return Err("Could not find that Vault item to delete.".to_string());
     }
+
+    transaction
+        .commit()
+        .map_err(|error| format!("Could not save the item delete: {error}"))?;
 
     crate::db::read_vault_tree(&connection)
 }

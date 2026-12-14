@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { confirm as confirmDialog, open } from "@tauri-apps/plugin-dialog";
 import {
   BookOpenText, ChevronLeft, ChevronRight, Feather,
   Loader2, Moon, SunMedium, Plus, Archive, FileText,
@@ -109,6 +109,8 @@ export function App() {
   // Vault + editor
   const [vaultTree, setVaultTree] = useState<VaultTreeResponse>(fallbackVaultTree);
   const [activeItemId, setActiveItemId] = useState("");
+  /** The selected item id, read after an await to catch a change. */
+  const activeItemIdRef = useRef("");
   const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(new Set());
   const [editorTitle, setEditorTitle] = useState("");
   const [editorContent, setEditorContent] = useState("");
@@ -178,6 +180,7 @@ export function App() {
   /** Numbers project opens, so a slow open cannot replace a newer one. */
   const openRequestRef = useRef(0);
   useEffect(() => { activeProjectPathRef.current = project?.projectPath ?? ""; }, [project]);
+  useEffect(() => { activeItemIdRef.current = activeItemId; }, [activeItemId]);
 
   // The recovery dialog closes on Escape, like the other dialogs.
   useEffect(() => {
@@ -194,6 +197,9 @@ export function App() {
     () => vaultFlatItems.find((i) => i.id === activeItemId) ?? vaultFlatItems[0] ?? null,
     [activeItemId, vaultFlatItems],
   );
+  // Edits go to the live selected item only. A switch disables the editor
+  // until the new item's stored copy has loaded.
+  const editorLocked = !activeItem || loadedItemId !== activeItem.id || busyItemIds.has(loadedItemId);
   const canUseNative = tauriState === "awake" && project !== null;
   const editorWordCount = useMemo(() => countWords(editorContent), [editorContent]);
 
@@ -342,6 +348,7 @@ export function App() {
 
   /** Switch the editor to another item, after the pending edit is claimed. */
   const selectItem = useCallback((itemId: string) => {
+    activeItemIdRef.current = itemId;
     void flushAutosave();
     setActiveItemId(itemId);
   }, [flushAutosave]);
@@ -931,13 +938,24 @@ export function App() {
     if (!project || tauriState !== "awake") return;
     if (busyIdsRef.current.has(itemId)) return;
     const target = vaultFlatItems.find((item) => item.id === itemId);
-    if (!window.confirm(`Delete "${target?.title ?? "this item"}"? This cannot be undone.`)) return;
     const projectPath = project.projectPath;
     const key = pendingSaveKey(itemId, projectPath);
     // The editor takes no new edits while the delete runs, so the flush below
-    // is the last word on this item.
+    // is the last word on this item. Hold the marker across the dialog too, so
+    // a second click cannot open a second confirmation.
     markItemBusy(itemId, true);
     try {
+      // The dialog plugin replaces window.confirm with an async function, so
+      // ask it directly and wait for the writer's answer.
+      const confirmed = await confirmDialog(
+        `Delete "${target?.title ?? "this item"}"? This cannot be undone.`,
+        { title: "Delete item", kind: "warning" },
+      );
+      if (!confirmed) return;
+      if (activeProjectPathRef.current !== projectPath) {
+        showToast("Project changed. The item was not deleted.");
+        return;
+      }
       await flushAutosave();
       if (activeProjectPathRef.current !== projectPath) {
         showToast("Project changed. The item was not deleted.");
@@ -961,8 +979,10 @@ export function App() {
         return;
       }
       setVaultTree(tree);
-      if (activeItem?.id === itemId) {
-        const items = flattenVaultItems(tree);
+      // The writer can select another item while the delete runs. Keep that
+      // selection; change it only when it no longer exists in the new tree.
+      const items = flattenVaultItems(tree);
+      if (!items.some((item) => item.id === activeItemIdRef.current)) {
         selectItem(items[0]?.id ?? "");
         if (!items[0]) {
           // Keep no text from the deleted item in the disabled editor.
@@ -980,7 +1000,7 @@ export function App() {
       showToast("Item deleted");
     } catch (err) { showToast(describeError(err)); }
     finally { markItemBusy(itemId, false); }
-  }, [project, tauriState, vaultFlatItems, activeItem, showToast, selectItem, flushAutosave]);
+  }, [project, tauriState, vaultFlatItems, showToast, selectItem, flushAutosave]);
 
   // Create node (for VaultTree — accepts parentId)
   const handleCreateVaultNode = useCallback(async (nodeType: "wing" | "hall" | "room" | "drawer" | "item", parentId?: string) => {
@@ -1087,8 +1107,9 @@ export function App() {
     // a close that follows still writes it, even during a running save.
     (text) => handleContentChange(editorValuesRef.current.content + "\n\n" + text),
     showToast,
-    // A busy item (archiving or deleting) takes no insertion (#118).
-    busyItemIds.has(loadedItemId),
+    // A busy item (archiving or deleting) or one still loading takes no
+    // insertion (#118).
+    editorLocked,
     // A restore replaces the database behind the same project path.
     dataReloadToken,
   );
@@ -1384,7 +1405,7 @@ export function App() {
               id="canvas-title" className="title-input" value={editorTitle}
               onChange={e => handleTitleChange(e.target.value)}
               placeholder="Untitled"
-              disabled={!activeItem || busyItemIds.has(loadedItemId)}
+              disabled={editorLocked}
             />
 
             <label className="sr-only" htmlFor="canvas-editor">Editor</label>
@@ -1400,7 +1421,7 @@ export function App() {
                     : "Start writing your story…"
               }
               style={{ flex: 1, minHeight: 300 }}
-              disabled={!activeItem || busyItemIds.has(loadedItemId)}
+              disabled={editorLocked}
             />
 
             {saveError && (
@@ -1503,7 +1524,7 @@ export function App() {
               onCowriterPromptChange={(v) => coWriter.setCowriterPrompt(v)}
               onRunCowriter={coWriter.onRunCowriter}
               onInsertAnswer={coWriter.onInsertAnswer}
-              insertDisabled={!activeItem || busyItemIds.has(loadedItemId)}
+              insertDisabled={editorLocked}
               onCopyAnswer={coWriter.onCopyAnswer}
               onDiscardAnswer={coWriter.onDiscardAnswer}
               onRewriteClean={coWriter.onRewriteClean}

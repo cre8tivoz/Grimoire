@@ -69,7 +69,12 @@ function DrawerBranch({ drawer, activeItemId, expandedNodeIds, onArchiveItem, on
           onClick={() => onSelectItem(item.id)} role="button" tabIndex={0}
           aria-selected={item.id === activeItemId}
           title={item.title}
-          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelectItem(item.id); } }}>
+          onKeyDown={(e) => {
+            // Keys from the action buttons belong to those buttons. Only the
+            // row itself selects the item.
+            if (e.target !== e.currentTarget) return;
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelectItem(item.id); }
+          }}>
           <span>{item.title}</span>
           <div className="tree-item-actions">
             <button type="button" aria-label={`Archive ${item.title}`} title={`Archive ${item.title}`} onClick={(e) => { e.stopPropagation(); onArchiveItem(item.id); }}>

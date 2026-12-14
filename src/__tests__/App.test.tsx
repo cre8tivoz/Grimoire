@@ -1,11 +1,11 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { open } from "@tauri-apps/plugin-dialog";
+import { confirm as confirmDialog, open } from "@tauri-apps/plugin-dialog";
 
 const mockInvoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: any[]) => mockInvoke(...args) }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), confirm: vi.fn() }));
 
 // The close handler is captured so a test can fire a window close request.
 const windowMock = vi.hoisted(() => ({
@@ -742,7 +742,7 @@ describe("App Header and Panel Accessibility", () => {
 
   it("deletes an item after confirmation and moves the editor to the next one", async () => {
     const user = userEvent.setup();
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.mocked(confirmDialog).mockResolvedValue(true);
     const remainingTree = treeWithOneItem("item-2", "Chapter 2");
     const defaultImpl = mockInvoke.getMockImplementation()!;
     mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
@@ -758,7 +758,10 @@ describe("App Header and Panel Accessibility", () => {
         request: { projectPath: "/test/demo.grimoire", itemId: "item-1" },
       });
     });
-    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining("Chapter 1"));
+    expect(confirmDialog).toHaveBeenCalledWith(
+      expect.stringContaining("Chapter 1"),
+      expect.objectContaining({ kind: "warning" }),
+    );
     expect(await screen.findByText("Item deleted")).toBeInTheDocument();
     expect(screen.queryByLabelText("Delete Chapter 1")).not.toBeInTheDocument();
     expect(await screen.findByDisplayValue("Chapter 2")).toBeInTheDocument();
@@ -766,19 +769,22 @@ describe("App Header and Panel Accessibility", () => {
 
   it("does not delete when the confirmation is cancelled", async () => {
     const user = userEvent.setup();
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    vi.mocked(confirmDialog).mockResolvedValue(false);
     await openDemoWithTwoItems(user);
 
     await user.click(screen.getByLabelText("Delete Chapter 1"));
 
-    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining("Chapter 1"));
+    expect(confirmDialog).toHaveBeenCalledWith(
+      expect.stringContaining("Chapter 1"),
+      expect.objectContaining({ kind: "warning" }),
+    );
     expect(mockInvoke).not.toHaveBeenCalledWith("db_delete_item", expect.anything());
     expect(screen.getByLabelText("Delete Chapter 1")).toBeInTheDocument();
   });
 
   it("clears the editor when the last item is deleted", async () => {
     const user = userEvent.setup();
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.mocked(confirmDialog).mockResolvedValue(true);
     const oneItemTree = treeWithOneItem("item-1", "Chapter 1");
     const defaultImpl = mockInvoke.getMockImplementation()!;
     mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
