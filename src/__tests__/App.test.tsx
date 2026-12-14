@@ -1036,6 +1036,44 @@ describe("App Header and Panel Accessibility", () => {
     expect(screen.queryByText("Old Tale")).not.toBeInTheDocument();
   });
 
+  it("stands down when the writer clicks before the backend wakes", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("grimoire.ui.prefs", JSON.stringify({
+      theme: "dark",
+      lastProjectPath: "/test/old_tale.grimoire",
+      lastItemId: "item-2",
+    }));
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    let releasePing: () => void = () => {};
+    const pingGate = new Promise<void>((resolve) => { releasePing = resolve; });
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "app_ping") {
+        await pingGate;
+        return "Grimoire desktop scaffold awake";
+      }
+      if (cmd === "project_open") return {
+        name: "Old Tale",
+        appVersion: "0.4.0-beta.1",
+        schemaVersion: 1,
+        projectPath: "/test/old_tale.grimoire",
+        databasePath: "/test/old_tale.grimoire/db.sqlite",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      };
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+    // The backend is still waking, so the picker can take a click.
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+    expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
+
+    // The backend wakes late. The stored project must not replace the click.
+    await act(async () => { releasePing(); });
+    await waitFor(() => expect(screen.getByText("Grimoire Demo")).toBeInTheDocument());
+    expect(screen.queryByText("Old Tale")).not.toBeInTheDocument();
+  });
+
   it("opens the project even when the recent list cannot be written", async () => {
     const user = userEvent.setup();
     const original = Storage.prototype.setItem.bind(localStorage);

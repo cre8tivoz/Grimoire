@@ -508,6 +508,9 @@ export function App() {
     restoreTriedRef.current = true;
     const lastPath = storedPrefs.lastProjectPath;
     if (!lastPath) return;
+    // A writer can click the picker while the backend is still waking up. That
+    // choice is newer than the stored one, so the automatic open stands down.
+    if (openRequestRef.current !== 0) return;
     // A manual open that starts while this one waits wins.
     const startedAt = openRequestRef.current;
     let cancelled = false;
