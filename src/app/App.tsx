@@ -932,23 +932,34 @@ export function App() {
     if (busyIdsRef.current.has(itemId)) return;
     const target = vaultFlatItems.find((item) => item.id === itemId);
     if (!window.confirm(`Delete "${target?.title ?? "this item"}"? This cannot be undone.`)) return;
-    const key = pendingSaveKey(itemId, project.projectPath);
+    const projectPath = project.projectPath;
+    const key = pendingSaveKey(itemId, projectPath);
     // The editor takes no new edits while the delete runs, so the flush below
     // is the last word on this item.
     markItemBusy(itemId, true);
     try {
       await flushAutosave();
+      if (activeProjectPathRef.current !== projectPath) {
+        showToast("Project changed. The item was not deleted.");
+        return;
+      }
       if (dirtyItemsRef.current.has(key)) {
         showToast("The item was not deleted. Its last edit is not saved yet.");
         return;
       }
-      const tree = await deleteVaultItem(project.projectPath, itemId);
+      const tree = await deleteVaultItem(projectPath, itemId);
       // The row is gone. Drop every queued fact about it, so a later flush
       // cannot write to a deleted id and hold the window open.
       pendingSavesRef.current.delete(key);
       dirtyItemsRef.current.delete(key);
       skippedLoadsRef.current.delete(key);
       latestEditRef.current.delete(key);
+      // The request can finish after the writer opens another project. Keep
+      // the old project's tree out of the new workspace.
+      if (activeProjectPathRef.current !== projectPath) {
+        showToast("The item was deleted in the previous project.");
+        return;
+      }
       setVaultTree(tree);
       if (activeItem?.id === itemId) {
         const items = flattenVaultItems(tree);
