@@ -394,7 +394,7 @@ describe("App Header and Panel Accessibility", () => {
     expect(await screen.findByText("Load Demo failed.")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("database is locked");
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
-    // The view may already have switched to the workspace, so say it again.
+    // The toast repeats the reason for the writer who misses the panel.
     expect(screen.getByText("Load Demo failed: database is locked")).toBeInTheDocument();
   });
 
@@ -417,6 +417,24 @@ describe("App Header and Panel Accessibility", () => {
     // The second attempt opens the demo and clears the panel.
     expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
     expect(attempts).toBe(2);
+  });
+
+  it("keeps the picker when the demo opens but its vault does not load", async () => {
+    const user = userEvent.setup();
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "db_get_vault_tree") throw new Error("vault tree is unreadable");
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+
+    // An empty workspace with no message is the reported failure. The reason
+    // and the retry must stay on the picker instead (#157).
+    expect(await screen.findByRole("alert")).toHaveTextContent("vault tree is unreadable");
+    expect(screen.getByRole("button", { name: /Load Demo/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create root wing" })).not.toBeInTheDocument();
   });
 
   async function openDemoWithTwoItems(user: ReturnType<typeof userEvent.setup>) {

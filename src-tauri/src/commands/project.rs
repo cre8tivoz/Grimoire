@@ -321,6 +321,13 @@ fn release_create_lock(project_dir: &std::path::Path) {
     let _ = with_held_locks(|locks| locks.remove(project_dir));
 }
 
+/// The demo folder inside a given app data folder. Split from the app handle so
+/// a test can pin the rule without a window: the demo lives in app data, never
+/// in the writer's Documents folder.
+fn demo_project_dir_in(base: PathBuf) -> PathBuf {
+    base.join(super::project_folder_name(DEMO_PROJECT_NAME))
+}
+
 /// Load Demo keeps its project in the app data folder, never in the projects
 /// folder. A user project with the same name can never be adopted that way.
 fn demo_project_dir(app: &tauri::AppHandle) -> CommandResult<PathBuf> {
@@ -328,7 +335,7 @@ fn demo_project_dir(app: &tauri::AppHandle) -> CommandResult<PathBuf> {
         .path()
         .app_local_data_dir()
         .map_err(|error| format!("Could not resolve the app data folder for the demo: {error}"))?;
-    Ok(base.join(super::project_folder_name(DEMO_PROJECT_NAME)))
+    Ok(demo_project_dir_in(base))
 }
 
 #[tauri::command]
@@ -336,7 +343,16 @@ pub async fn project_demo_open(app: tauri::AppHandle) -> CommandResult<ProjectMe
     // Async so the work runs off the UI thread: building and seeding the demo
     // must never freeze the window, however slow the disk is.
     let project_dir = demo_project_dir(&app)?;
-    open_or_create_demo(&project_dir)
+    let result = open_or_create_demo(&project_dir);
+    if let Err(error) = &result {
+        // The picker shows this same text. Print it for a dev run, where the
+        // terminal keeps stderr; an app opened from Finder discards it (#157).
+        eprintln!(
+            "[Grimoire] Load Demo failed at {}: {error}",
+            project_dir.display()
+        );
+    }
+    result
 }
 
 fn open_or_create_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMetadata> {
@@ -1047,6 +1063,36 @@ mod tests {
         assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
 
         let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn demo_open_creates_a_missing_app_data_folder() {
+        // A fresh install has no app data folder yet. The first Load Demo must
+        // create the whole path, spaces and all, instead of failing (#157).
+        let base = std::env::temp_dir().join(format!(
+            "grimoire_demo_fresh_install_{}",
+            crate::helpers::timestamp_nanos()
+        ));
+        let app_data = base
+            .join("Library")
+            .join("Application Support")
+            .join("com.witchdaddylabs.grimoire");
+        let project_dir = demo_project_dir_in(app_data);
+        assert!(!project_dir.exists());
+
+        let demo = open_or_create_demo(&project_dir).unwrap();
+
+        assert_eq!(demo.name, DEMO_PROJECT_NAME);
+        assert_eq!(PathBuf::from(&demo.project_path), project_dir);
+        assert!(project_dir.join(DEMO_MARKER_FILE).is_file());
+        let connection = rusqlite::Connection::open(project_dir.join("grimoire.sqlite")).unwrap();
+        let items: i64 = connection
+            .query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
+            .unwrap();
+        assert!(items > 0, "a fresh demo is seeded");
+        drop(connection);
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

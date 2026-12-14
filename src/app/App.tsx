@@ -350,6 +350,16 @@ export function App() {
     // and selected item did not change (recovery, restore).
     loadedKeyRef.current = "";
     void flushAutosave();
+    // Read the tree before the view changes. A failed open then keeps the
+    // picker and its reason on screen, never an empty workspace that looks
+    // like nothing happened (#157).
+    let tree: VaultTreeResponse | null = null;
+    try {
+      tree = await loadVaultTree(metadata.projectPath);
+    } catch (error) {
+      // A project with no tree is valid. A strict caller needs the reason.
+      if (options?.strict) throw error;
+    }
     setProject(metadata);
     setView("workspace");
     recordRecentProject(metadata);
@@ -359,26 +369,21 @@ export function App() {
     void createSessionBackup(metadata.projectPath).catch((error) => {
       console.warn("[Grimoire] session backup failed:", error);
     });
-    try {
-      const tree = await loadVaultTree(metadata.projectPath);
-      setVaultTree(tree);
-      const first = flattenVaultItems(tree)[0];
-      setActiveItemId(first?.id ?? "");
-      if (!first) {
-        // Keep no text from the project this one replaced.
-        editorItemIdRef.current = "";
-        loadedKeyRef.current = "";
-        editorValuesRef.current = { title: "", content: "" };
-        lastSavedRef.current = { itemId: "", title: "", content: "" };
-        setLoadedItemId("");
-        setEditorTitle("");
-        setEditorContent("");
-        setSaveState("idle");
-        setSaveError(null);
-      }
-    } catch (error) {
-      if (options?.strict) throw error;
-      /* A project with no tree is valid. */
+    if (!tree) return;
+    setVaultTree(tree);
+    const first = flattenVaultItems(tree)[0];
+    setActiveItemId(first?.id ?? "");
+    if (!first) {
+      // Keep no text from the project this one replaced.
+      editorItemIdRef.current = "";
+      loadedKeyRef.current = "";
+      editorValuesRef.current = { title: "", content: "" };
+      lastSavedRef.current = { itemId: "", title: "", content: "" };
+      setLoadedItemId("");
+      setEditorTitle("");
+      setEditorContent("");
+      setSaveState("idle");
+      setSaveError(null);
     }
   }, [flushAutosave]);
 
@@ -655,8 +660,10 @@ export function App() {
   const handleRecoveryRestored = useCallback(async (projectPath: string) => {
     try {
       const metadata = await openProject(projectPath);
-      setRecoveryPath(null);
       await loadProjectIntoWorkspace(metadata, { strict: true });
+      // Clear the panel only after the project opened, so a failure keeps the
+      // repair controls in front of the writer.
+      setRecoveryPath(null);
       showToast("Project restored from backup.");
     } catch (error) {
       console.error("[Grimoire] restored project open failed:", error);
@@ -668,14 +675,15 @@ export function App() {
     setDemoLoading(true);
     try {
       const metadata = await openDemoProject();
-      await loadProjectIntoWorkspace(metadata);
+      // Strict: the demo is seeded, so a vault that does not load is a failure.
+      // It must not open an empty workspace that looks like a broken button.
+      await loadProjectIntoWorkspace(metadata, { strict: true });
       // Clear only after success, so a retry keeps its panel and label.
       setPickerError(null);
     } catch (error) {
       console.error("[Grimoire] demo project open failed:", error);
-      // The view switches to the workspace before the tree loads, so the
-      // picker may already be gone. The toast covers that case; the panel
-      // keeps the reason and the retry when the picker is still shown.
+      // The view stays on the picker until the demo is fully open, so the
+      // reason and the retry stay in front of the writer (#157).
       setPickerError(describeError(error));
       showToast(`Load Demo failed: ${describeError(error)}`);
     } finally {
