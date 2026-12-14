@@ -252,7 +252,7 @@ pub fn initialise_database(
     // A restore can be interrupted after the live file is moved aside. Adopt a
     // prepared file before SQLite creates a new, empty database in its place.
     if metadata.database_path != ":memory:" {
-        self::backup::finish_interrupted_restore(&proj_dir, &database_path);
+        self::backup::finish_interrupted_restore(&proj_dir, &database_path)?;
     }
 
     let mut connection = Connection::open(&metadata.database_path)

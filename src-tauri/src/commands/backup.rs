@@ -2,6 +2,7 @@ use super::*;
 use crate::helpers::{timestamp, timestamp_nanos};
 use rusqlite::backup::Backup;
 use rusqlite::OpenFlags;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// Backups live inside the project folder, next to `grimoire.sqlite`.
@@ -478,17 +479,99 @@ fn install_staged_database(
     Ok(())
 }
 
-/// A restore can be interrupted after the live file is moved and before the
-/// prepared file is installed. On the next open, adopt the newest prepared
-/// file when the live database is missing.
-pub fn finish_interrupted_restore(project_dir: &Path, live_path: &Path) {
-    if live_path.is_file() {
-        return;
+/// A restore writes this record before it touches the live database. It names
+/// the prepared file and the backup the writer chose. A crash in the middle
+/// leaves the record, and the next open adopts exactly that file.
+const RESTORE_RECORD_FILE: &str = "grimoire.restore.json";
+const RESTORE_RECORD_VERSION: u32 = 1;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreRecord {
+    restore_format_version: u32,
+    staged_file: String,
+    backup_file: String,
+    created_at: String,
+}
+
+/// The record on disk. It removes itself when the restore ends, so a failed or
+/// finished restore never leaves a record behind. A crash skips the drop, and
+/// that is the case the next open must handle.
+struct RestoreRecordGuard {
+    path: PathBuf,
+}
+
+impl RestoreRecordGuard {
+    fn write(project_dir: &Path, staged_path: &Path, backup_file: &str) -> CommandResult<Self> {
+        let staged_file = staged_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("The prepared restore file has no name.".to_string())?;
+        let record = RestoreRecord {
+            restore_format_version: RESTORE_RECORD_VERSION,
+            staged_file: staged_file.to_string(),
+            backup_file: backup_file.to_string(),
+            created_at: timestamp(),
+        };
+        let raw = serde_json::to_string_pretty(&record)
+            .map_err(|error| format!("Could not write the restore record: {error}"))?;
+        let path = project_dir.join(RESTORE_RECORD_FILE);
+        // Write beside the record and rename it, so a reader never sees half a
+        // record. A half record would look damaged and block the next open.
+        let temp_path =
+            project_dir.join(format!("{RESTORE_RECORD_FILE}.tmp-{}", timestamp_nanos()));
+        fs::write(&temp_path, raw)
+            .map_err(|error| format!("Could not write the restore record: {error}"))?;
+        if let Err(error) = fs::rename(&temp_path, &path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(format!("Could not write the restore record: {error}"));
+        }
+        Ok(Self { path })
     }
-    let Ok(entries) = fs::read_dir(project_dir) else {
-        return;
-    };
-    let mut staged: Vec<PathBuf> = entries
+}
+
+impl Drop for RestoreRecordGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Only a file this module prepares can be adopted, and only when the record
+/// names it.
+fn is_prepared_restore_name(name: &str) -> bool {
+    name.starts_with("grimoire.restore-")
+        && name.ends_with(".sqlite")
+        && name.len() <= 120
+        && !name.contains("..")
+        && name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+}
+
+fn read_restore_record(path: &Path) -> CommandResult<Option<RestoreRecord>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(path)
+        .map_err(|error| format!("Could not read the restore record: {error}"))?;
+    let record: RestoreRecord = serde_json::from_str(&raw).map_err(|_| {
+        "The restore record in this project is damaged. Use Restore from Backup to choose a backup."
+            .to_string()
+    })?;
+    if record.restore_format_version > RESTORE_RECORD_VERSION {
+        return Err(
+            "This project was prepared by a newer version of Grimoire. Update the app before you open it."
+                .to_string(),
+        );
+    }
+    Ok(Some(record))
+}
+
+/// Prepared files that no record names. They are never adopted, and they must
+/// not hide behind a new empty database (#147).
+fn unrecorded_prepared_file(project_dir: &Path) -> Option<String> {
+    let entries = fs::read_dir(project_dir).ok()?;
+    let mut names: Vec<String> = entries
         .flatten()
         .filter(|entry| {
             entry
@@ -496,26 +579,63 @@ pub fn finish_interrupted_restore(project_dir: &Path, live_path: &Path) {
                 .map(|file_type| file_type.is_file())
                 .unwrap_or(false)
         })
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .map(|name| name.starts_with("grimoire.restore-") && name.ends_with(".sqlite"))
-                .unwrap_or(false)
-        })
+        .filter_map(|entry| entry.file_name().to_str().map(|name| name.to_string()))
+        .filter(|name| is_prepared_restore_name(name))
         .collect();
-    staged.sort();
-    for path in staged.into_iter().rev() {
-        if verify_database_file(&path).is_ok() {
-            // No old journal may replay into the adopted database.
-            if remove_sidecars(live_path).is_err() {
-                return;
-            }
-            if fs::rename(&path, live_path).is_ok() {
-                return;
-            }
-        }
+    names.sort();
+    names.pop()
+}
+
+/// A restore can be interrupted after the live file is moved and before the
+/// prepared file is installed. On the next open, adopt only the file the
+/// record names. An unrelated `grimoire.restore-*` file is never adopted, and
+/// a record that cannot be honoured stops a new empty database from hiding the
+/// damaged one (#147).
+pub fn finish_interrupted_restore(project_dir: &Path, live_path: &Path) -> CommandResult<()> {
+    let record_path = project_dir.join(RESTORE_RECORD_FILE);
+    if live_path.is_file() {
+        // A usable live file is there. Do not replace it. A record can only be
+        // left over from a finished restore, or from one that never moved the
+        // file; either way it must not block the next open.
+        let _ = fs::remove_file(&record_path);
+        return Ok(());
     }
+
+    let Some(record) = read_restore_record(&record_path)? else {
+        if let Some(name) = unrecorded_prepared_file(project_dir) {
+            return Err(format!(
+                "This folder holds a prepared restore file ({name}) that no restore record names. Move the file out of the project folder, or use Restore from Backup to choose a backup."
+            ));
+        }
+        return Ok(());
+    };
+
+    let source = if is_backup_file_name(&record.backup_file) {
+        record.backup_file.clone()
+    } else {
+        "a backup".to_string()
+    };
+    if !is_prepared_restore_name(&record.staged_file) {
+        return Err(format!(
+            "The restore record for {source} names an invalid file. Use Restore from Backup to choose a backup."
+        ));
+    }
+    let staged_path = project_dir.join(&record.staged_file);
+    if !staged_path.is_file() || verify_database_file(&staged_path).is_err() {
+        return Err(format!(
+            "This project was being restored from {source}, but the prepared database ({}) is missing or damaged. Use Restore from Backup to choose a backup.",
+            record.staged_file
+        ));
+    }
+
+    // A prepared file must not carry a journal that replays into it, and the
+    // live path must not carry one from the file that moved away.
+    remove_sidecars(&staged_path)?;
+    remove_sidecars(live_path)?;
+    fs::rename(&staged_path, live_path)
+        .map_err(|error| format!("Could not put the prepared database in place: {error}"))?;
+    let _ = fs::remove_file(&record_path);
+    Ok(())
 }
 
 fn session_backup_is_due(now: u128, latest: Option<u128>) -> bool {
@@ -589,6 +709,15 @@ pub fn project_backup_restore(
     // so a failed restore never keeps the project (#146).
     let _restore = crate::project_gate::restore(&project_dir)?;
     let staged_path = stage_restored_database(&backup_path, &project_dir)?;
+    // Name the prepared file and the chosen backup before anything can move.
+    // A crash now leaves a record that the next open can honour (#147).
+    let _record = match RestoreRecordGuard::write(&project_dir, &staged_path, &file_name) {
+        Ok(record) => record,
+        Err(error) => {
+            let _ = fs::remove_file(&staged_path);
+            return Err(error);
+        }
+    };
     let safety = if database_file_is_readable(&live_path) {
         let mut live = match Connection::open(&live_path) {
             Ok(live) => live,
@@ -1030,8 +1159,14 @@ mod tests {
         let _ = fs::remove_dir_all(&project_dir);
     }
 
+    /// A crash skips every drop, so the record stays on disk.
+    fn leave_record(project_dir: &Path, staged: &Path, backup_file: &str) {
+        let record = RestoreRecordGuard::write(project_dir, staged, backup_file).unwrap();
+        std::mem::forget(record);
+    }
+
     #[test]
-    fn adopts_a_prepared_restore_when_the_live_file_is_gone() {
+    fn adopts_the_recorded_prepared_restore_when_the_live_file_is_gone() {
         let (project_dir, metadata) = test_project();
         let project_path = project_dir.to_string_lossy().to_string();
         let backup = {
@@ -1042,16 +1177,108 @@ mod tests {
         let backup_path = backups_dir(&project_dir).join(&backup.file_name);
         let staged = stage_restored_database(&backup_path, &project_dir).unwrap();
         assert!(staged.is_file());
+        leave_record(&project_dir, &staged, &backup.file_name);
         fs::remove_file(&metadata.database_path).unwrap();
 
         finish_interrupted_restore(
             Path::new(&metadata.project_path),
             Path::new(&metadata.database_path),
-        );
+        )
+        .unwrap();
 
         assert!(Path::new(&metadata.database_path).is_file());
+        assert!(
+            !project_dir.join(RESTORE_RECORD_FILE).exists(),
+            "the record must go when the file is installed"
+        );
         let restored = Connection::open(&metadata.database_path).unwrap();
         assert_eq!(wing_names(&restored), vec!["Original"]);
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn an_unrecorded_prepared_file_is_never_adopted() {
+        let (project_dir, metadata) = test_project();
+        // A valid database with the prepared name, but no record names it.
+        let stray = project_dir.join("grimoire.restore-00000000000000000001.sqlite");
+        fs::copy(&metadata.database_path, &stray).unwrap();
+        fs::remove_file(&metadata.database_path).unwrap();
+
+        let error = finish_interrupted_restore(
+            Path::new(&metadata.project_path),
+            Path::new(&metadata.database_path),
+        )
+        .unwrap_err();
+        assert!(error.contains("no restore record"), "{error}");
+        assert!(
+            !Path::new(&metadata.database_path).exists(),
+            "an unrelated file must not become the live database"
+        );
+        assert!(stray.is_file(), "the stray file must stay for the writer");
+
+        // The normal opener must not hide the file behind a new database.
+        let open_error = super::initialise_database(&metadata, false).unwrap_err();
+        assert!(open_error.contains("no restore record"), "{open_error}");
+        assert!(!Path::new(&metadata.database_path).exists());
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn a_record_with_a_missing_file_blocks_a_new_database() {
+        let (project_dir, metadata) = test_project();
+        let backup_file = "grimoire-00000000000000000001-manual.sqlite".to_string();
+        let staged = project_dir.join("grimoire.restore-00000000000000000002.sqlite");
+        leave_record(&project_dir, &staged, &backup_file);
+        fs::remove_file(&metadata.database_path).unwrap();
+
+        let error = finish_interrupted_restore(
+            Path::new(&metadata.project_path),
+            Path::new(&metadata.database_path),
+        )
+        .unwrap_err();
+        assert!(error.contains("missing or damaged"), "{error}");
+        assert!(
+            error.contains(&backup_file),
+            "the message must name the backup: {error}"
+        );
+        assert!(
+            !Path::new(&metadata.database_path).exists(),
+            "a refused recovery must not create an empty database"
+        );
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn a_record_with_a_live_database_does_not_block_the_next_open() {
+        let (project_dir, _metadata) = test_project();
+        let project_path = project_dir.to_string_lossy().to_string();
+        let staged = project_dir.join("grimoire.restore-00000000000000000003.sqlite");
+        leave_record(
+            &project_dir,
+            &staged,
+            "grimoire-00000000000000000001-manual.sqlite",
+        );
+
+        assert!(super::open_project_database(&project_path).is_ok());
+        assert!(
+            !project_dir.join(RESTORE_RECORD_FILE).exists(),
+            "a live database must clear the record"
+        );
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn a_finished_restore_leaves_no_record() {
+        let (project_dir, _) = test_project();
+        let project_path = project_dir.to_string_lossy().to_string();
+        let backup = {
+            let connection = super::open_project_database(&project_path).unwrap();
+            insert_wing(&connection, "wing_original", "Original");
+            create_backup_from_connection(&connection, &project_dir, "manual").unwrap()
+        };
+
+        project_backup_restore(project_path, backup.file_name).unwrap();
+        assert!(!project_dir.join(RESTORE_RECORD_FILE).exists());
         let _ = fs::remove_dir_all(&project_dir);
     }
 

@@ -3,6 +3,10 @@ use crate::db::{read_banned_words, read_item_detail, read_vault_tree};
 use crate::helpers::timestamp;
 use serde_json::json;
 
+/// The shape of the project JSON. Bump it when a reader must tell old files
+/// from new ones.
+const EXPORT_FORMAT_VERSION: u32 = 1;
+
 #[tauri::command]
 pub fn export_item_markdown(request: ExportItemRequest) -> CommandResult<ExportResponse> {
     let project_dir = super::validate_project_dir(PathBuf::from(&request.project_path))?;
@@ -33,11 +37,15 @@ pub fn export_project_json(project_path: String) -> CommandResult<ExportResponse
     let connection = open_project_database(&project_path)?;
     let tree = read_vault_tree(&connection)?;
     let wards = read_banned_words(&connection)?;
+    // Plans, scenes and beats live only in the project database. A copy without
+    // them is not the project (#142). Candidates and model output stay out.
+    let story_plans = super::storyplan::read_all_plan_details(&connection)?;
     let export_dir = project_dir.join("exports");
     fs::create_dir_all(&export_dir)
         .map_err(|error| format!("Could not create export folder: {error}"))?;
     let file_path = export_dir.join(format!("grimoire-export-{}.json", timestamp()));
     let payload = json!({
+        "exportFormatVersion": EXPORT_FORMAT_VERSION,
         "exportedAt": timestamp(),
         "project": {
             "name": metadata.name,
@@ -45,7 +53,8 @@ pub fn export_project_json(project_path: String) -> CommandResult<ExportResponse
             "projectPath": metadata.project_path
         },
         "vault": tree,
-        "wards": wards
+        "wards": wards,
+        "storyPlans": story_plans
     });
     if !is_safe_export_path(&export_dir, &file_path) {
         return Err("Export path traversal detected.".to_string());
@@ -343,6 +352,82 @@ mod tests {
             !is_safe_export_path(&export_dir, &unsafe_file_path),
             "Unsafe traversal path must fail is_safe_export_path"
         );
+    }
+
+    /// Issue #142: a project export keeps the Story Plan, with pinned beats
+    /// and scene links, and leaves candidates and settings out.
+    #[test]
+    fn export_project_json_includes_the_story_plan() {
+        let project_dir = std::env::temp_dir().join(format!(
+            "grimoire_export_plan_test_{}.grimoire",
+            crate::helpers::timestamp_nanos()
+        ));
+        fs::create_dir_all(&project_dir).unwrap();
+        let metadata = super::load_or_create_metadata(&project_dir, "Export Test").unwrap();
+        super::initialise_database(&metadata, false).unwrap();
+        let project_path = project_dir.to_string_lossy().to_string();
+
+        {
+            let connection = open_project_database(&project_path).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO story_plans (id, project_name, logline, synopsis, status, created_at, updated_at) VALUES ('plan_1', 'Export Test', 'A logline', 'A synopsis', 'outline', '1', '1')",
+                    [],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO story_scenes (id, plan_id, title, setting, summary, linked_item_id, sort_order, created_at, updated_at) VALUES ('scene_1', 'plan_1', 'The Bell', 'The crypt', 'They meet', 'item_9', 0, '1', '1')",
+                    [],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO story_beats (id, scene_id, beat_type, content, characters, locked, sort_order, created_at, updated_at) VALUES ('beat_1', 'scene_1', 'action', 'The bell rings.', '[\"Mara\"]', 1, 0, '1', '1')",
+                    [],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO story_beats (id, scene_id, beat_type, content, characters, locked, sort_order, created_at, updated_at) VALUES ('beat_2', 'scene_1', 'dialogue', 'Who is there?', NULL, 0, 1, '1', '1')",
+                    [],
+                )
+                .unwrap();
+            // Neither of these may reach the export.
+            connection
+                .execute(
+                    "INSERT INTO story_candidates (id, target_kind, target_id, provider, model, prompt_summary, candidate_index, content, ward_scan_json, ward_scanned, status, created_at) VALUES ('cand_1', 'scene', 'scene_1', 'openai', 'gpt-test', 'secret prompt', 0, 'CANDIDATE SECRET OUTPUT', '[]', 0, 'pending', '1')",
+                    [],
+                )
+                .unwrap();
+            crate::settings::set_setting(
+                &connection,
+                "ai.provider.openAiCompatible.baseUrl",
+                "https://secret.example",
+            )
+            .unwrap();
+        }
+
+        let response = export_project_json(project_path).unwrap();
+        let raw = fs::read_to_string(&response.path).unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&raw).unwrap();
+
+        assert_eq!(payload["exportFormatVersion"], EXPORT_FORMAT_VERSION);
+        let plan = &payload["storyPlans"][0];
+        assert_eq!(plan["id"], "plan_1");
+        assert_eq!(plan["logline"], "A logline");
+        let scene = &plan["scenes"][0];
+        assert_eq!(scene["title"], "The Bell");
+        assert_eq!(scene["linkedItemId"], "item_9");
+        assert_eq!(scene["beats"][0]["locked"], true);
+        assert_eq!(scene["beats"][0]["characters"][0], "Mara");
+        assert_eq!(scene["beats"][1]["locked"], false);
+
+        assert!(!raw.contains("CANDIDATE SECRET OUTPUT"));
+        assert!(!raw.contains("secret prompt"));
+        assert!(!raw.contains("secret.example"));
+        assert!(!raw.contains("apiKey"));
+        let _ = fs::remove_dir_all(&project_dir);
     }
 
     #[test]
