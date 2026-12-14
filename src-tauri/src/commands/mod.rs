@@ -235,10 +235,6 @@ pub fn initialise_database(
     // project. Take the shared side of the project gate for the whole call, so
     // a restore cannot start in the middle of it (#146).
     let _gate = crate::project_gate::shared(&proj_dir)?;
-    // Migrations, the safety copy and the metadata write all change the
-    // project. Take the shared side of the project gate for the whole call, so
-    // a restore cannot start in the middle of it (#146).
-    let _gate = crate::project_gate::shared(&proj_dir)?;
     if metadata.database_path != ":memory:"
         && !is_safe_project_db_path(&proj_dir, &metadata.database_path)
     {
