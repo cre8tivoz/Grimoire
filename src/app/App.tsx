@@ -10,6 +10,7 @@ import {
   recordRecentProject, getRecentProjects, removeRecentProject, compactPath,
   describeError, type ProjectMetadata, type RecentProject,
 } from "./project";
+import { loadUiPrefs, saveUiPrefs, type LeftTab, type Theme } from "./prefs";
 import {
   loadVaultTree, getVaultItem, updateVaultItem, importText,
   createVaultNode, archiveVaultItem, deleteVaultItem,
@@ -33,7 +34,6 @@ import { usePromptDialog } from "./PromptDialog";
 type TauriState = "checking" | "awake" | "browser";
 type SaveState = "idle" | "editing" | "saving" | "saved" | "failed" | "preview";
 type AppView = "picker" | "workspace";
-type LeftTab = "vault" | "plan";
 /** An edit that is not written to the database yet. */
 type PendingSave = { itemId: string; projectPath: string; title: string; content: string; seq: number };
 
@@ -158,15 +158,18 @@ export function App() {
   const [pickerParentDir, setPickerParentDir] = useState("");
   /** A Load Demo failure stays on the picker, where the Dock cannot cover it. */
   const [pickerError, setPickerError] = useState<string | null>(null);
+  /** A failed reopen of the last project, with its reason, on the picker. */
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const [demoLoading, setDemoLoading] = useState(false);
   /** A project folder chosen for repair, even when its live database cannot open. */
   const [recoveryPath, setRecoveryPath] = useState<string | null>(null);
 
-  // UI prefs
-  const [leftOpen, setLeftOpen] = useState(true);
-  const [leftTab, setLeftTab] = useState<LeftTab>("vault");
-  const [focusMode, setFocusMode] = useState(false);
-  const [theme, setTheme] = useState<"dark" | "ivory">("dark");
+  // UI prefs, restored from the last session (#138).
+  const [storedPrefs] = useState(loadUiPrefs);
+  const [leftOpen, setLeftOpen] = useState(storedPrefs.leftOpen);
+  const [leftTab, setLeftTab] = useState<LeftTab>(storedPrefs.leftTab);
+  const [focusMode, setFocusMode] = useState(storedPrefs.focusMode);
+  const [theme, setTheme] = useState<Theme>(storedPrefs.theme);
   const [toast, setToast] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const { ask: askText, dialog: promptDialog } = usePromptDialog();
@@ -344,7 +347,7 @@ export function App() {
   // Load project into workspace
   const loadProjectIntoWorkspace = useCallback(async (
     metadata: ProjectMetadata,
-    options?: { strict?: boolean },
+    options?: { strict?: boolean; restoreItemId?: string },
   ) => {
     // The editor must read the database behind this open, even when the path
     // and selected item did not change (recovery, restore).
@@ -362,6 +365,8 @@ export function App() {
     }
     setProject(metadata);
     setView("workspace");
+    // A project opened, so any failure note from the last launch is stale.
+    setRestoreError(null);
     recordRecentProject(metadata);
     setRecentProjects(getRecentProjects());
     // A quiet safety copy. Failure must not stop the writer from opening the
@@ -371,7 +376,11 @@ export function App() {
     });
     if (!tree) return;
     setVaultTree(tree);
-    const first = flattenVaultItems(tree)[0];
+    const items = flattenVaultItems(tree);
+    // Reopen the item the writer left off at, when it still exists (#138).
+    const first = (options?.restoreItemId
+      ? items.find((item) => item.id === options.restoreItemId)
+      : undefined) ?? items[0];
     setActiveItemId(first?.id ?? "");
     if (!first) {
       // Keep no text from the project this one replaced.
@@ -464,6 +473,37 @@ export function App() {
     boot();
     return () => { cancelled = true; };
   }, []);
+
+  // Reopen the last project once the backend is awake (#138). A failure keeps
+  // the picker and says why: a moved or deleted folder must never block
+  // startup. The stored path is dropped so the next launch does not ask again;
+  // the recent list still holds the entry for a manual retry.
+  const restoreTriedRef = useRef(false);
+  useEffect(() => {
+    if (tauriState !== "awake" || restoreTriedRef.current) return;
+    restoreTriedRef.current = true;
+    const lastPath = storedPrefs.lastProjectPath;
+    if (!lastPath) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const metadata = await openProject(lastPath);
+        if (cancelled) return;
+        await loadProjectIntoWorkspace(metadata, {
+          strict: true,
+          restoreItemId: storedPrefs.lastItemId ?? undefined,
+        });
+      } catch (error) {
+        if (cancelled) return;
+        console.warn("[Grimoire] last project did not open:", lastPath, error);
+        saveUiPrefs({ lastProjectPath: null, lastItemId: null });
+        setRestoreError(
+          `Grimoire could not open your last project (${compactPath(lastPath)}). ${describeError(error)}`,
+        );
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [loadProjectIntoWorkspace, storedPrefs.lastItemId, storedPrefs.lastProjectPath, tauriState]);
 
   // Load active item
   useEffect(() => {
@@ -896,6 +936,18 @@ export function App() {
     dataReloadToken,
   );
 
+  // Keep the shell preferences across launches (#138).
+  useEffect(() => {
+    saveUiPrefs({ theme, focusMode, leftOpen, leftTab, rightCollapsed: coWriter.rightCollapsed });
+  }, [coWriter.rightCollapsed, focusMode, leftOpen, leftTab, theme]);
+
+  // Keep the last session across launches (#138). A project is saved only once
+  // it is open, so a failed open never hides the picker on the next start.
+  useEffect(() => {
+    if (!project) return;
+    saveUiPrefs({ lastProjectPath: project.projectPath, lastItemId: activeItemId });
+  }, [activeItemId, project]);
+
   // ── Shell class ──
   const shellClassName = [
     "app-shell",
@@ -977,6 +1029,19 @@ export function App() {
                   <span>{bootError}</span>
                   <span className="project-picker-error-hint">
                     Project actions are disabled until this is resolved.
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {restoreError && (
+              <div className="project-picker-error" role="alert">
+                <AlertTriangle size={15} aria-hidden="true" />
+                <div>
+                  <strong>Your last project did not open.</strong>
+                  <span>{restoreError}</span>
+                  <span className="project-picker-error-hint">
+                    Choose a project below, or create a new one.
                   </span>
                 </div>
               </div>
