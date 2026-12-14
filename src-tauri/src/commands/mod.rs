@@ -21,11 +21,16 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 pub(crate) const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const DATABASE_FILE: &str = "grimoire.sqlite";
 const METADATA_FILE: &str = "metadata.json";
+/// A write waits this long for another connection to release the lock. A
+/// second window, a backup or a slow network share must not fail at once with
+/// "database is locked" (#140).
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 // ── App ──
 
@@ -118,6 +123,20 @@ pub fn validate_project_dir(project_dir: PathBuf) -> CommandResult<PathBuf> {
 
 pub fn has_project_metadata(project_dir: &Path) -> bool {
     project_dir.join(METADATA_FILE).is_file()
+}
+
+/// Settings every project connection needs.
+///
+/// `busy_timeout` makes a write wait for a lock instead of failing at once.
+/// SQLite keeps foreign keys off per connection, so turn them on here too.
+pub fn configure_project_connection(connection: &Connection) -> CommandResult<()> {
+    connection
+        .busy_timeout(BUSY_TIMEOUT)
+        .map_err(|error| format!("Could not set the SQLite busy timeout: {error}"))?;
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(|error| format!("Could not enable SQLite foreign keys: {error}"))?;
+    Ok(())
 }
 
 pub fn load_or_create_metadata(project_dir: &Path, name: &str) -> CommandResult<ProjectMetadata> {
@@ -253,9 +272,7 @@ pub fn initialise_database(
 
     let mut connection = Connection::open(&metadata.database_path)
         .map_err(|error| format!("Could not open SQLite database: {error}"))?;
-    connection
-        .execute_batch("PRAGMA foreign_keys = ON;")
-        .map_err(|error| format!("Could not enable SQLite foreign keys: {error}"))?;
+    configure_project_connection(&connection)?;
 
     let has_database = metadata.database_path != ":memory:"
         && database_path.is_file()
@@ -304,15 +321,81 @@ pub fn open_project_database(project_path: &str) -> CommandResult<Connection> {
     initialise_database(&metadata, false)?;
     let connection = Connection::open(&metadata.database_path)
         .map_err(|error| format!("Could not open SQLite database: {error}"))?;
-    connection
-        .execute_batch("PRAGMA foreign_keys = ON;")
-        .map_err(|error| format!("Could not enable SQLite foreign keys: {error}"))?;
+    configure_project_connection(&connection)?;
     Ok(connection)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #140: two connections to one project must not fail at once with
+    /// "database is locked". The second write waits for the first to commit.
+    #[test]
+    fn second_writer_waits_for_the_project_lock() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "grimoire_busy_timeout_test_{}",
+            crate::helpers::timestamp_nanos()
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("grimoire.sqlite");
+
+        let first = Connection::open(&db_path).unwrap();
+        configure_project_connection(&first).unwrap();
+        first
+            .execute_batch(
+                "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL);\
+                 BEGIN IMMEDIATE;\
+                 INSERT INTO notes (body) VALUES ('first');",
+            )
+            .unwrap();
+
+        let writer_path = db_path.clone();
+        let writer = std::thread::spawn(move || {
+            let second = Connection::open(&writer_path).unwrap();
+            configure_project_connection(&second).unwrap();
+            let started = std::time::Instant::now();
+            let result = second.execute("INSERT INTO notes (body) VALUES ('second')", []);
+            (result, started.elapsed())
+        });
+
+        // Hold the write lock long enough that an instant failure is visible.
+        std::thread::sleep(Duration::from_millis(300));
+        first.execute_batch("COMMIT;").unwrap();
+
+        let (result, waited) = writer.join().unwrap();
+        assert!(
+            result.is_ok(),
+            "the second writer must wait for the lock, not fail: {result:?}"
+        );
+        assert!(
+            waited >= Duration::from_millis(200),
+            "the second writer did not wait for the lock: {waited:?}"
+        );
+
+        let rows: i64 = first
+            .query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 2);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn project_connection_settings_are_applied() {
+        let connection = Connection::open_in_memory().unwrap();
+        configure_project_connection(&connection).unwrap();
+
+        let busy_timeout: i64 = connection
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(busy_timeout, 5_000);
+
+        let foreign_keys: i64 = connection
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(foreign_keys, 1);
+    }
 
     /// Regression test (Codex catch, 2026-08): a v2 project opened after the
     /// v3 migration must end up reporting schema version 3 in metadata.json,

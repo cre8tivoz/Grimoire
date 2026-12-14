@@ -22,9 +22,25 @@ use commands::{
     ollama as ollama_cmds, project as project_cmds, search as search_cmds,
     storyplan as storyplan_cmds, updates as updates_cmds, vault as vault_cmds, wards as wards_cmds,
 };
+use tauri::Manager;
+
+/// Put the open window in front of the user. A second launch hands its work to
+/// the first process, so the first window must come forward (#140).
+fn bring_main_window_forward(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
 
 fn main() {
     tauri::Builder::default()
+        // This plugin must be registered first. It stops a second process from
+        // opening the same project and autosaving over the first one (#140).
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            bring_main_window_forward(app);
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
