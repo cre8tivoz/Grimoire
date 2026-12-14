@@ -104,9 +104,18 @@ export type WardScanHit = {
   count: number;
 };
 
+/** A hit from the fixed cliché phrase list. It warns, and never blocks. */
+export type ClicheHit = {
+  value: string;
+  count: number;
+};
+
 export type WardScanResponse = {
+  /** Hits from the writer's own ward list. */
   hits: WardScanHit[];
   hasBlockingHits: boolean;
+  /** Hits from the fixed cliché list, kept separate from the wards. */
+  cliches: ClicheHit[];
 };
 
 export type OllamaModel = {

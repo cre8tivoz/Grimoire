@@ -5,7 +5,7 @@ import {
   Trash2, Info, Plus,
 } from "lucide-react";
 import type {
-  SearchChunkResult, BannedWord, WardScanHit, WardSeverity,
+  SearchChunkResult, BannedWord, ClicheHit, WardScanHit, WardSeverity,
 } from "../../app/vault";
 import type { AiProviderKind, AiProviderSettings, AiProviderModelsResponse } from "../../app/ai";
 import { providerLabels, cloudProvider } from "../../app/ai";
@@ -32,7 +32,7 @@ interface CoWriterPanelProps {
   // Cowriter state
   cowriterPrompt: string; cowriterState: AsyncState; cowriterStatus: string;
   cowriterAnswer: string; cowriterError: string | null;
-  retrievalResults: SearchChunkResult[]; answerWardHits: WardScanHit[];
+  retrievalResults: SearchChunkResult[]; answerWardHits: WardScanHit[]; answerClicheHits: ClicheHit[];
   // Wards state
   wards: BannedWord[]; wardInput: string; wardSeverity: WardSeverity; wardState: AsyncState; wardStatus: string;
   // Search pass-through
@@ -91,6 +91,20 @@ function WardWarnings({ hits }: { hits: WardScanHit[] }) {
   );
 }
 
+function clicheSummary(hits: ClicheHit[]) {
+  return hits.map(h => `${h.value} (${h.count})`).join(", ");
+}
+
+function ClicheWarnings({ hits }: { hits: ClicheHit[] }) {
+  if (hits.length === 0) return null;
+  return (
+    <div className="ward-warning">
+      <Sparkles size={15} aria-hidden="true" />
+      <span>Cliché list found {clicheSummary(hits)}. This is a fixed phrase list, not an AI style check.</span>
+    </div>
+  );
+}
+
 function ResultList({ results, onSelect }: { results: SearchChunkResult[]; onSelect: (id: string) => void }) {
   if (results.length === 0) return null;
   return (
@@ -133,6 +147,12 @@ export function CoWriterPanel(props: CoWriterPanelProps) {
       />
 
       <div className="panel-scroll tools-scroll">
+        {/* Mounted before a scan finishes, so the result can be announced. */}
+        <div className="sr-only" role="status" aria-live="polite">
+          {props.answerClicheHits.length
+            ? `Cliché list found ${clicheSummary(props.answerClicheHits)}. This is a fixed phrase list, not an AI style check.`
+            : ""}
+        </div>
 
         {/* Retrieval */}
         <ToolAccordion id="retrieval" icon={<Search size={15} aria-hidden="true" />} open={props.openToolSectionSet.has("retrieval")} title="Retrieval" onToggle={props.onToggleToolSection}>
@@ -205,6 +225,7 @@ export function CoWriterPanel(props: CoWriterPanelProps) {
               <p>{props.cowriterAnswer}</p>
               <CitationList results={props.retrievalResults} />
               <WardWarnings hits={props.answerWardHits} />
+              <ClicheWarnings hits={props.answerClicheHits} />
               <div className="inline-actions">
                 <button
                   className="button button-secondary"
@@ -246,6 +267,9 @@ export function CoWriterPanel(props: CoWriterPanelProps) {
             ))}
           </div>
           <p className={`operation-status ${props.wardState}`}>{props.wardStatus}</p>
+          <p className="tool-hint">
+            Wards scan your own banned words and phrases. Grimoire also checks output against a fixed list of common clichés. That is a word-list check, not an AI style check. Grimoire does not measure voice drift.
+          </p>
         </ToolAccordion>
 
         {/* About */}

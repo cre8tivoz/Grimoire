@@ -56,6 +56,7 @@ const defaultProps = {
   cowriterError: null,
   retrievalResults: [],
   answerWardHits: [],
+  answerClicheHits: [],
 
   wards: [],
   wardInput: "",

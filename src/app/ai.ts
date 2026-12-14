@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { WardScanHit } from "./vault";
+import type { ClicheHit, WardScanHit } from "./vault";
 
 export type AiProviderKind =
   | "ollama"
@@ -125,6 +125,7 @@ export type ChatWithVaultResponse = {
   text: string;
   citations: ChatWithVaultCitation[];
   wardHits: WardScanHit[];
+  clicheHits: ClicheHit[];
   requestId: string | null;
 };
 

@@ -12,7 +12,7 @@ The primary user may not be technical. They want the benefits of local AI and st
 
 ## Product Purpose
 
-Grimoire is a local-first writing studio with memory. It combines a long-form Canvas, a structured spatial archive called the Grimoire Vault, a Story Plan layer that keeps structure and prose aligned, a local AI Co-Writer that retrieves canon before answering, and wards that flag banned words, repeated phrases, cliché phrasing, and voice drift.
+Grimoire is a local-first writing studio with memory. It combines a long-form Canvas, a structured spatial archive called the Grimoire Vault, a Story Plan layer that keeps structure and prose aligned, a local AI Co-Writer that retrieves canon before answering, and wards that flag your banned words and phrases, plus a fixed list of common clichés.
 
 MVP success means proving one complete vertical slice:
 

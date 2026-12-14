@@ -15,7 +15,7 @@
 
 **Co-Writer** — An AI assistant that queries your Vault before answering. Shows citations with source paths so you can verify every claim.
 
-**Wards** — Anti-slop guardrails. Banned words, cliché detection, voice drift monitoring. Keep your prose clean.
+**Wards** — Your banned words and phrases, plus a fixed list of common clichés. A hit is a warning from a word list, not an AI style check. Grimoire does not measure voice drift.
 
 Everything runs on your own machine — Mac or Windows. No accounts. No cloud lock-in. No telemetry.
 
