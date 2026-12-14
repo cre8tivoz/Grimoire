@@ -1,18 +1,27 @@
 name: CI
 
-# Cheap checks run on Linux only, for pull requests, tags and manual runs — $0.006/min
-# against this account's allowance, versus $0.062/min for a macOS 3-core runner
-# and $0.01 for Windows. The old macOS/Windows matrix ran on every PR push and
-# every merge, and release.yml bundled a DMG on every push to main: one morning
-# of Dependabot merges cost ~$10. Product-OS builds now happen only on a tag or
-# a manual run.
+# Cheap checks run on Linux only, for pull requests, pushes to main, tags and
+# manual runs — $0.006/min against this account's allowance, versus $0.062/min
+# for a macOS 3-core runner and $0.01 for Windows. The old macOS/Windows matrix
+# ran on every PR push and every merge, and release.yml bundled a DMG on every
+# push to main: one morning of Dependabot merges cost ~$10. Product-OS builds
+# now happen only on a tag or a manual run.
+#
+# A push to main runs `verify` too (issue #158). A direct push, or a merge made
+# while checks were red, is then still checked, and the red run is visible on
+# main itself. One Linux run per merge costs about $0.02 at this price.
+# Doc-only changes skip both events; tag pushes ignore path filters (GitHub rule).
 on:
   pull_request:
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
   push:
+    branches: [main]
     tags: ['v*']
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   workflow_dispatch:
 
 # A newer push to the same branch or pull request cancels the older run.
