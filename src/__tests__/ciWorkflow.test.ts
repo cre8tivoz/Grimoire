@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import WORKFLOW from "../../.github/workflows/ci.yml?raw";
+import RAW_WORKFLOW from "../../.github/workflows/ci.yml?raw";
+
+// A Windows checkout can turn every line ending into CRLF. The patterns below
+// are written with \n, so normalise first: the workflow rules are the same on
+// every platform, and this test must not fail on one of them.
+const WORKFLOW = RAW_WORKFLOW.replace(/\r\n/g, "\n");
 
 // Issue #158: a push to main used to get no checks at all, so a direct push or
 // a merge made while checks were red was invisible on main. This test runs on
