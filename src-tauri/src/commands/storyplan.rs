@@ -228,7 +228,9 @@ fn delete_candidates_for(connection: &Connection, target_ids: &[String]) -> Comm
         return Ok(());
     }
     for chunk in target_ids.chunks(500) {
-        let placeholders = std::iter::repeat("?").take(chunk.len()).collect::<Vec<_>>().join(",");
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(",");
         let sql = format!("DELETE FROM story_candidates WHERE target_id IN ({placeholders})");
         connection
             .execute(&sql, rusqlite::params_from_iter(chunk))
