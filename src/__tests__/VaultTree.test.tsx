@@ -9,6 +9,7 @@ vi.mock("lucide-react", () => ({
   ChevronDown: (props: any) => <span data-testid="chevron-down" {...props} />,
   ChevronRight: (props: any) => <span data-testid="chevron-right" {...props} />,
   Archive: (props: any) => <span data-testid="archive" {...props} />,
+  Trash2: (props: any) => <span data-testid="trash" {...props} />,
 }));
 
 const emptyTree: VaultTreeResponse = { wings: [], itemCount: 0 };
@@ -55,20 +56,35 @@ const treeWithItems: VaultTreeResponse = {
 
 const noop = () => {};
 
+function renderTree(activeItemId = "", expandedNodeIds = new Set<string>()) {
+  return render(
+    <VaultTree
+      tree={treeWithItems}
+      activeItemId={activeItemId}
+      expandedNodeIds={expandedNodeIds}
+      onArchiveItem={noop}
+      onDeleteItem={noop}
+      onCreateNode={noop}
+      onToggle={noop}
+      onSelectItem={noop}
+    />,
+  );
+}
+
 describe("VaultTree", () => {
   it("shows empty state when no wings and no items", () => {
-    render(<VaultTree tree={emptyTree} activeItemId="" expandedNodeIds={new Set()} onArchiveItem={noop} onCreateNode={noop} onToggle={noop} onSelectItem={noop} />);
+    render(<VaultTree tree={emptyTree} activeItemId="" expandedNodeIds={new Set()} onArchiveItem={noop} onDeleteItem={noop} onCreateNode={noop} onToggle={noop} onSelectItem={noop} />);
     expect(screen.getByText("The Vault is quiet")).toBeInTheDocument();
   });
 
   it("shows tree when wings exist but itemCount is zero", () => {
-    render(<VaultTree tree={emptyWithWings} activeItemId="" expandedNodeIds={new Set()} onArchiveItem={noop} onCreateNode={noop} onToggle={noop} onSelectItem={noop} />);
+    render(<VaultTree tree={emptyWithWings} activeItemId="" expandedNodeIds={new Set()} onArchiveItem={noop} onDeleteItem={noop} onCreateNode={noop} onToggle={noop} onSelectItem={noop} />);
     expect(screen.queryByText("The Vault is quiet")).not.toBeInTheDocument();
     expect(screen.getByText("Act One")).toBeInTheDocument();
   });
 
   it("renders wing names", () => {
-    render(<VaultTree tree={treeWithItems} activeItemId="" expandedNodeIds={new Set(["w1", "h1", "r1", "d1"])} onArchiveItem={noop} onCreateNode={noop} onToggle={noop} onSelectItem={noop} />);
+    renderTree("", new Set(["w1", "h1", "r1", "d1"]));
     expect(screen.getByText("Act One")).toBeInTheDocument();
     expect(screen.getByText("Characters")).toBeInTheDocument();
     expect(screen.getByText("Protagonists")).toBeInTheDocument();
@@ -76,7 +92,7 @@ describe("VaultTree", () => {
   });
 
   it("renders item titles", () => {
-    render(<VaultTree tree={treeWithItems} activeItemId="" expandedNodeIds={new Set(["w1", "h1", "r1", "d1"])} onArchiveItem={noop} onCreateNode={noop} onToggle={noop} onSelectItem={noop} />);
+    renderTree("", new Set(["w1", "h1", "r1", "d1"]));
     expect(screen.getByText("Alice")).toBeInTheDocument();
     expect(screen.getByText("Bob")).toBeInTheDocument();
   });
@@ -84,7 +100,7 @@ describe("VaultTree", () => {
   it("calls onSelectItem when item is clicked", async () => {
     const user = userEvent.setup();
     const onSelectItem = vi.fn();
-    render(<VaultTree tree={treeWithItems} activeItemId="" expandedNodeIds={new Set(["w1", "h1", "r1", "d1"])} onArchiveItem={noop} onCreateNode={noop} onToggle={noop} onSelectItem={onSelectItem} />);
+    render(<VaultTree tree={treeWithItems} activeItemId="" expandedNodeIds={new Set(["w1", "h1", "r1", "d1"])} onArchiveItem={noop} onDeleteItem={noop} onCreateNode={noop} onToggle={noop} onSelectItem={onSelectItem} />);
     await user.click(screen.getByText("Alice"));
     expect(onSelectItem).toHaveBeenCalledWith("i1");
   });
@@ -92,26 +108,38 @@ describe("VaultTree", () => {
   it("calls onToggle when branch is clicked", async () => {
     const user = userEvent.setup();
     const onToggle = vi.fn();
-    render(<VaultTree tree={treeWithItems} activeItemId="" expandedNodeIds={new Set()} onArchiveItem={noop} onCreateNode={noop} onToggle={onToggle} onSelectItem={noop} />);
+    render(<VaultTree tree={treeWithItems} activeItemId="" expandedNodeIds={new Set()} onArchiveItem={noop} onDeleteItem={noop} onCreateNode={noop} onToggle={onToggle} onSelectItem={noop} />);
     await user.click(screen.getByText("Act One"));
     expect(onToggle).toHaveBeenCalledWith("w1");
   });
 
   it("shows archive button for items", () => {
-    render(<VaultTree tree={treeWithItems} activeItemId="" expandedNodeIds={new Set(["w1", "h1", "r1", "d1"])} onArchiveItem={noop} onCreateNode={noop} onToggle={noop} onSelectItem={noop} />);
+    renderTree("", new Set(["w1", "h1", "r1", "d1"]));
     const archiveButtons = screen.getAllByLabelText("Archive Alice");
     expect(archiveButtons.length).toBeGreaterThan(0);
   });
 
+  it("shows a delete button that calls onDeleteItem without selecting the item", async () => {
+    const user = userEvent.setup();
+    const onDeleteItem = vi.fn();
+    const onSelectItem = vi.fn();
+    render(<VaultTree tree={treeWithItems} activeItemId="" expandedNodeIds={new Set(["w1", "h1", "r1", "d1"])} onArchiveItem={noop} onDeleteItem={onDeleteItem} onCreateNode={noop} onToggle={noop} onSelectItem={onSelectItem} />);
+
+    await user.click(screen.getByLabelText("Delete Alice"));
+
+    expect(onDeleteItem).toHaveBeenCalledWith("i1");
+    expect(onSelectItem).not.toHaveBeenCalled();
+  });
+
   it("shows create buttons for branches with matching title tooltips", () => {
-    render(<VaultTree tree={treeWithItems} activeItemId="" expandedNodeIds={new Set(["w1"])} onArchiveItem={noop} onCreateNode={noop} onToggle={noop} onSelectItem={noop} />);
+    render(<VaultTree tree={treeWithItems} activeItemId="" expandedNodeIds={new Set(["w1"])} onArchiveItem={noop} onDeleteItem={noop} onCreateNode={noop} onToggle={noop} onSelectItem={noop} />);
     const newHallBtn = screen.getByLabelText("New Hall in Act One");
     expect(newHallBtn).toBeInTheDocument();
     expect(newHallBtn).toHaveAttribute("title", "New Hall in Act One");
   });
 
   it("highlights active item and renders item title tooltip", () => {
-    render(<VaultTree tree={treeWithItems} activeItemId="i1" expandedNodeIds={new Set(["w1", "h1", "r1", "d1"])} onArchiveItem={noop} onCreateNode={noop} onToggle={noop} onSelectItem={noop} />);
+    renderTree("i1", new Set(["w1", "h1", "r1", "d1"]));
     const alice = screen.getByText("Alice").closest("[class*='tree-item']");
     expect(alice).toHaveClass("active");
     expect(alice).toHaveAttribute("title", "Alice");

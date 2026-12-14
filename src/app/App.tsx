@@ -145,10 +145,10 @@ export function App() {
   const [saveEpoch, setSaveEpoch] = useState(0);
   /** Bumped after a restore, so the editor reloads even for the same item. */
   const [dataReloadToken, setDataReloadToken] = useState(0);
-  /** Items whose archive is running. Their editors take no new edits. */
-  const [archivingItemIds, setArchivingItemIds] = useState<Set<string>>(() => new Set());
+  /** Items whose archive or delete is running. Their editors take no edits. */
+  const [busyItemIds, setBusyItemIds] = useState<Set<string>>(() => new Set());
   /** The same ids, for checks that run outside render. */
-  const archivingIdsRef = useRef<Set<string>>(new Set());
+  const busyIdsRef = useRef<Set<string>>(new Set());
 
   // Search
   const [searchQuery, setSearchQuery] = useState("");
@@ -255,13 +255,13 @@ export function App() {
   /** True while a claimed write for this item can still reach the disk. */
   const isSaveClaimed = (key: string) => (claimedSavesRef.current.get(key) ?? 0) > 0;
 
-  /** Adds or removes one item from the running-archive set. */
-  const markArchiving = (itemId: string, archiving: boolean) => {
-    const next = new Set(archivingIdsRef.current);
-    if (archiving) next.add(itemId);
+  /** Adds or removes one item from the busy set (archive or delete). */
+  const markItemBusy = (itemId: string, busy: boolean) => {
+    const next = new Set(busyIdsRef.current);
+    if (busy) next.add(itemId);
     else next.delete(itemId);
-    archivingIdsRef.current = next;
-    setArchivingItemIds(next);
+    busyIdsRef.current = next;
+    setBusyItemIds(next);
   };
 
   const writePendingSave = useCallback(async (pending: PendingSave) => {
@@ -626,10 +626,10 @@ export function App() {
     // and it must not be given the same edit twice.
     if (runningItemsRef.current.has(key)) return;
     // An archive owns this item's text, so text equal to the stored copy is the
-    // text the archive flush already wrote. A second copy would be rejected by
-    // the archived row and hold the window open, so drop it instead (#118). An
+    // text the archive or delete already handled. A second copy would be
+    // rejected by the archived row and hold the window open, so drop it (#118). An
     // edit that differs is still recorded: it must not be lost.
-    if (!dirty && archivingIdsRef.current.has(activeItem.id)) {
+    if (!dirty && busyIdsRef.current.has(activeItem.id)) {
       // The copy needs no write. Keep the dirty mark while a claimed write can
       // still land, so a stored-copy load does not run behind it.
       pendingSavesRef.current.delete(key);
@@ -896,7 +896,7 @@ export function App() {
     // The editor takes no new edits while the archive runs, so the flush below
     // is the last word on this item. Keep one id per running archive: a second
     // archive must not clear the first item's lock (#118).
-    markArchiving(itemId, true);
+    markItemBusy(itemId, true);
     try {
       // Write the item before it is archived away.
       await flushAutosave();
@@ -923,8 +923,53 @@ export function App() {
       }
       showToast("Item archived");
     } catch (err) { showToast(describeError(err)); }
-    finally { markArchiving(itemId, false); }
+    finally { markItemBusy(itemId, false); }
   }, [project, tauriState, activeItem, showToast, selectItem, flushAutosave]);
+
+  // Delete item (for VaultTree)
+  const handleDeleteItem = useCallback(async (itemId: string) => {
+    if (!project || tauriState !== "awake") return;
+    if (busyIdsRef.current.has(itemId)) return;
+    const target = vaultFlatItems.find((item) => item.id === itemId);
+    if (!window.confirm(`Delete "${target?.title ?? "this item"}"? This cannot be undone.`)) return;
+    const key = pendingSaveKey(itemId, project.projectPath);
+    // The editor takes no new edits while the delete runs, so the flush below
+    // is the last word on this item.
+    markItemBusy(itemId, true);
+    try {
+      await flushAutosave();
+      if (dirtyItemsRef.current.has(key)) {
+        showToast("The item was not deleted. Its last edit is not saved yet.");
+        return;
+      }
+      const tree = await deleteVaultItem(project.projectPath, itemId);
+      // The row is gone. Drop every queued fact about it, so a later flush
+      // cannot write to a deleted id and hold the window open.
+      pendingSavesRef.current.delete(key);
+      dirtyItemsRef.current.delete(key);
+      skippedLoadsRef.current.delete(key);
+      latestEditRef.current.delete(key);
+      setVaultTree(tree);
+      if (activeItem?.id === itemId) {
+        const items = flattenVaultItems(tree);
+        selectItem(items[0]?.id ?? "");
+        if (!items[0]) {
+          // Keep no text from the deleted item in the disabled editor.
+          editorItemIdRef.current = "";
+          loadedKeyRef.current = "";
+          editorValuesRef.current = { title: "", content: "" };
+          lastSavedRef.current = { itemId: "", title: "", content: "" };
+          setLoadedItemId("");
+          setEditorTitle("");
+          setEditorContent("");
+          setSaveState("idle");
+          setSaveError(null);
+        }
+      }
+      showToast("Item deleted");
+    } catch (err) { showToast(describeError(err)); }
+    finally { markItemBusy(itemId, false); }
+  }, [project, tauriState, vaultFlatItems, activeItem, showToast, selectItem, flushAutosave]);
 
   // Create node (for VaultTree — accepts parentId)
   const handleCreateVaultNode = useCallback(async (nodeType: "wing" | "hall" | "room" | "drawer" | "item", parentId?: string) => {
@@ -1031,8 +1076,8 @@ export function App() {
     // a close that follows still writes it, even during a running save.
     (text) => handleContentChange(editorValuesRef.current.content + "\n\n" + text),
     showToast,
-    // An archived item takes no insertion (#118).
-    archivingItemIds.has(loadedItemId),
+    // A busy item (archiving or deleting) takes no insertion (#118).
+    busyItemIds.has(loadedItemId),
     // A restore replaces the database behind the same project path.
     dataReloadToken,
   );
@@ -1255,6 +1300,7 @@ export function App() {
                     activeItemId={activeItem?.id ?? ""}
                     expandedNodeIds={expandedNodeIds}
                     onArchiveItem={handleArchiveItem}
+                    onDeleteItem={handleDeleteItem}
                     onCreateNode={handleCreateVaultNode}
                     onToggle={toggleNode}
                     onSelectItem={selectItem}
@@ -1327,7 +1373,7 @@ export function App() {
               id="canvas-title" className="title-input" value={editorTitle}
               onChange={e => handleTitleChange(e.target.value)}
               placeholder="Untitled"
-              disabled={!activeItem || archivingItemIds.has(loadedItemId)}
+              disabled={!activeItem || busyItemIds.has(loadedItemId)}
             />
 
             <label className="sr-only" htmlFor="canvas-editor">Editor</label>
@@ -1343,7 +1389,7 @@ export function App() {
                     : "Start writing your story…"
               }
               style={{ flex: 1, minHeight: 300 }}
-              disabled={!activeItem || archivingItemIds.has(loadedItemId)}
+              disabled={!activeItem || busyItemIds.has(loadedItemId)}
             />
 
             {saveError && (
@@ -1446,7 +1492,7 @@ export function App() {
               onCowriterPromptChange={(v) => coWriter.setCowriterPrompt(v)}
               onRunCowriter={coWriter.onRunCowriter}
               onInsertAnswer={coWriter.onInsertAnswer}
-              insertDisabled={!activeItem || archivingItemIds.has(loadedItemId)}
+              insertDisabled={!activeItem || busyItemIds.has(loadedItemId)}
               onCopyAnswer={coWriter.onCopyAnswer}
               onDiscardAnswer={coWriter.onDiscardAnswer}
               onRewriteClean={coWriter.onRewriteClean}
