@@ -110,6 +110,17 @@ describe("SettingsPanel", () => {
     expect(screen.queryByPlaceholderText("Paste Ollama API key")).not.toBeInTheDocument();
   });
 
+  it("disables AI controls and says why when no project is open", () => {
+    render(<SettingsPanel {...defaults} projectPath="" activeProvider="openAi" />);
+    expect(
+      screen.getByText("Open or create a project to choose an AI provider and save its API key."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "OpenAI" })).toBeDisabled();
+    expect(screen.getByPlaceholderText("Paste OpenAI API key")).toBeDisabled();
+    expect(screen.getByText("Save Key").closest("button")).toBeDisabled();
+    expect(screen.getByText("Delete Key").closest("button")).toBeDisabled();
+  });
+
   it("calls onClose when dismiss button clicked", async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();

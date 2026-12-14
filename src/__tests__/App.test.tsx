@@ -23,6 +23,46 @@ vi.mock("@tauri-apps/api/window", () => ({
 
 import { App } from "../app/App";
 
+/** A vault tree with one chapter left, for archive tests that keep an item. */
+function treeWithOneItem(id: string, title: string) {
+  return {
+    itemCount: 1,
+    wings: [
+      {
+        id: "wing-1",
+        name: "Main Wing",
+        halls: [
+          {
+            id: "hall-1",
+            name: "Main Hall",
+            rooms: [
+              {
+                id: "room-1",
+                name: "Main Room",
+                drawers: [
+                  {
+                    id: "drawer-1",
+                    name: "Main Drawer",
+                    items: [
+                      {
+                        id,
+                        title,
+                        itemType: "chapter",
+                        wordCount: 80,
+                        path: `Main Wing / Main Hall / Main Room / Main Drawer / ${title}`,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
 describe("App Header and Panel Accessibility", () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -31,7 +71,7 @@ describe("App Header and Panel Accessibility", () => {
       if (cmd === "app_ping") return Promise.resolve("pong");
       if (cmd === "project_create" || cmd === "project_demo_open") return Promise.resolve({
         name: "Grimoire Demo",
-        appVersion: "1.0.0",
+        appVersion: "0.4.0-beta.1",
         schemaVersion: 1,
         projectPath: "/test/demo.grimoire",
         databasePath: "/test/demo.grimoire/db.sqlite",
@@ -339,6 +379,46 @@ describe("App Header and Panel Accessibility", () => {
     expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
   });
 
+  it("keeps a Load Demo failure on the picker with a retry", async () => {
+    const user = userEvent.setup();
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_demo_open") throw new Error("database is locked");
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+
+    // The toast can sit under the Dock. The reason stays on the picker.
+    expect(await screen.findByText("Load Demo failed.")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("database is locked");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    // The view may already have switched to the workspace, so say it again.
+    expect(screen.getByText("Load Demo failed: database is locked")).toBeInTheDocument();
+  });
+
+  it("retries Load Demo from the picker panel", async () => {
+    const user = userEvent.setup();
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    let attempts = 0;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_demo_open") {
+        attempts += 1;
+        if (attempts === 1) throw new Error("database is locked");
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+
+    // The second attempt opens the demo and clears the panel.
+    expect(await screen.findByRole("button", { name: "Create root wing" })).toBeInTheDocument();
+    expect(attempts).toBe(2);
+  });
+
   async function openDemoWithTwoItems(user: ReturnType<typeof userEvent.setup>) {
     render(<App />);
     await user.click(screen.getByRole("button", { name: /Load Demo/i }));
@@ -610,7 +690,30 @@ describe("App Header and Panel Accessibility", () => {
 
     await act(async () => { releaseArchives(); });
     await waitFor(() => expect(archived).toEqual(["item-1", "item-2"]));
+    // Both items are archived, so the project is empty. The editor stays off
+    // and the canvas says how to add an item: text typed with no item open has
+    // nowhere to go and used to be dropped without a word.
+    await waitFor(() =>
+      expect(screen.getByText("This project has no items yet")).toBeInTheDocument(),
+    );
+    expect(screen.getByLabelText("Editor")).toBeDisabled();
+  });
+
+  it("unlocks the editor after an archive that leaves another item", async () => {
+    const user = userEvent.setup();
+    await openDemoWithTwoItems(user);
+    const remainingTree = treeWithOneItem("item-2", "Chapter 2");
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "db_archive_item") return remainingTree;
+      return defaultImpl(cmd, args);
+    });
+
+    await user.click(screen.getByLabelText("Archive Chapter 1"));
+    // The archive ends with an item still in the project, so the editor comes
+    // back and shows that item.
     await waitFor(() => expect(screen.getByLabelText("Editor")).toBeEnabled());
+    expect(await screen.findByDisplayValue("Chapter 2")).toBeInTheDocument();
   });
 
   it("does not archive an item whose queued write fails", async () => {
@@ -695,7 +798,8 @@ describe("App Header and Panel Accessibility", () => {
     const gate = new Promise<void>((resolve) => { releaseArchive = resolve; });
     holdWrites((cmd) => {
       if (cmd !== "db_archive_item") return undefined;
-      return gate.then(() => ({ wings: [], itemCount: 0 }));
+      // Chapter 2 stays, so the answer can be inserted after the archive.
+      return gate.then(() => treeWithOneItem("item-2", "Chapter 2"));
     });
 
     await user.click(screen.getByLabelText("Archive Chapter 1"));

@@ -553,6 +553,31 @@ select:focus-visible,
   transition: background-color 180ms ease, color 180ms ease;
 }
 
+/* Shown when a project has no items: an editable but unsavable editor drops
+   every keystroke, so the canvas says what to do instead. */
+.canvas-empty {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  margin: 18px 0 8px;
+  padding: 18px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: 10px;
+  color: var(--parchment-muted);
+}
+
+.canvas-empty h2 {
+  margin: 0;
+  color: var(--parchment-secondary);
+  font-size: 18px;
+}
+
+.canvas-empty p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 .canvas-toolbar {
   display: flex;
   align-items: flex-start;
@@ -1128,13 +1153,46 @@ select:focus-visible,
   backdrop-filter: blur(12px);
 }
 
-.settings-panel {
+/* A fixed frame: the panel does not grow or shrink when a section swaps, so
+   the controls stay under the pointer. Only `.settings-body` scrolls.
+   Scoped to `.onboarding-panel` because that base rule comes later in this
+   file and would otherwise override display, gap, width and padding. */
+.onboarding-panel.settings-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
   width: min(620px, calc(100vw - 48px));
-  max-height: min(760px, calc(100vh - 48px));
-  overflow-y: auto;
+  height: min(760px, calc(100vh - 48px));
+  padding: 0;
+  overflow: hidden;
 }
 
-.settings-panel h2 {
+.settings-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 22px 28px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.settings-head-text {
+  min-width: 0;
+}
+
+.settings-body {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 16px;
+  min-height: 0;
+  padding: 18px 28px 26px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.onboarding-panel.settings-panel h2 {
   margin: 0;
   color: var(--parchment-primary);
   font-family: "Merriweather", "Crimson Text", "Crimson Pro", Georgia, serif;
@@ -1628,6 +1686,12 @@ select:focus-visible,
   width: 100%;
   justify-content: center;
   font-size: 14px;
+}
+
+/* A Load Demo failure stays on the picker. The toast can sit under the Dock. */
+.project-picker-error button {
+  align-self: flex-start;
+  padding: 0;
 }
 
 .project-picker-recent h3 {

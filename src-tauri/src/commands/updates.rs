@@ -5,9 +5,11 @@ use std::cmp::Ordering;
 use std::time::Duration;
 use tauri_plugin_opener::OpenerExt;
 
-/// The only release source this build checks. The check runs only when the
-/// writer presses the button; there is no polling.
-const RELEASES_URL: &str = "https://api.github.com/repos/cre8tivoz/Grimoire/releases/latest";
+/// The only release source this build checks. It lists releases instead of
+/// asking for `latest`, because every Grimoire release is a prerelease until
+/// 1.0 and GitHub leaves prereleases out of `latest`. The check runs only when
+/// the writer presses the button; there is no polling.
+const RELEASES_URL: &str = "https://api.github.com/repos/cre8tivoz/Grimoire/releases?per_page=30";
 const RELEASE_PAGE_PREFIX: &str = "https://github.com/cre8tivoz/Grimoire/releases/";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -15,6 +17,15 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 struct GitHubRelease {
     tag_name: String,
     html_url: String,
+}
+
+/// One item from the release list. Drafts are skipped; prereleases count.
+#[derive(Debug, Deserialize)]
+struct GitHubReleaseListing {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    draft: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +214,26 @@ fn rate_limit_message(status: StatusCode, remaining: Option<&str>) -> Option<&'s
     None
 }
 
+/// The newest published release by version. Drafts and tags that are not
+/// MAJOR.MINOR.PATCH are skipped, so a stray tag cannot break the check.
+fn newest_release(list: Vec<GitHubReleaseListing>) -> Option<GitHubRelease> {
+    let mut best: Option<(Version, GitHubRelease)> = None;
+    for item in list.into_iter().filter(|item| !item.draft) {
+        let Ok(version) = parse_version(&item.tag_name) else {
+            continue;
+        };
+        let candidate = GitHubRelease {
+            tag_name: item.tag_name,
+            html_url: item.html_url,
+        };
+        match &best {
+            Some((best_version, _)) if !version_is_newer(&version, best_version) => {}
+            _ => best = Some((version, candidate)),
+        }
+    }
+    best.map(|(_, release)| release)
+}
+
 fn update_from_release(current: &str, release: GitHubRelease) -> CommandResult<UpdateCheckResult> {
     if !is_release_page(&release.html_url) {
         return Err("GitHub returned a release link Grimoire cannot open.".to_string());
@@ -259,10 +290,12 @@ pub async fn check_for_updates() -> CommandResult<UpdateCheckResult> {
         ));
     }
 
-    let release = response
-        .json::<GitHubRelease>()
+    let releases = response
+        .json::<Vec<GitHubReleaseListing>>()
         .await
         .map_err(|_| "GitHub returned an update response Grimoire cannot read.".to_string())?;
+    let release = newest_release(releases)
+        .ok_or_else(|| "No published release was found.".to_string())?;
     update_from_release(current, release)
 }
 
@@ -331,6 +364,29 @@ mod tests {
             &parse_version("1.0.0+build.2").unwrap(),
             &parse_version("1.0.0").unwrap()
         ));
+    }
+
+    #[test]
+    fn picks_the_newest_published_release_and_skips_drafts() {
+        let list = vec![
+            GitHubReleaseListing {
+                tag_name: "v0.3.0".to_string(),
+                html_url: "https://github.com/cre8tivoz/Grimoire/releases/tag/v0.3.0".to_string(),
+                draft: false,
+            },
+            GitHubReleaseListing {
+                tag_name: "v0.4.0-beta.1".to_string(),
+                html_url: "https://github.com/cre8tivoz/Grimoire/releases/tag/v0.4.0-beta.1".to_string(),
+                draft: false,
+            },
+            GitHubReleaseListing {
+                tag_name: "v0.9.0".to_string(),
+                html_url: "https://github.com/cre8tivoz/Grimoire/releases/tag/v0.9.0".to_string(),
+                draft: true,
+            },
+        ];
+        let newest = newest_release(list).unwrap();
+        assert_eq!(newest.tag_name, "v0.4.0-beta.1");
     }
 
     #[test]

@@ -43,7 +43,7 @@ interface CoWriterPanelProps {
   onProviderSelection: (p: AiProviderKind) => void;
   onModelDraftChange: (v: string) => void;
   onApiKeyDraftChange: (v: string) => void; onBaseUrlDraftChange: (v: string) => void;
-  onApiKeySave: (e: React.FormEvent) => void; onApiKeyDelete: () => void;
+  onApiKeySave: (e?: React.FormEvent) => void; onApiKeyDelete: () => void;
   onEngineSettingsSave: (e: React.FormEvent) => void;
   onCowriterPromptChange: (v: string) => void; onRunCowriter: () => void;
   // True while the active item is archiving: the Canvas takes no insertion.

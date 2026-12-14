@@ -132,8 +132,8 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           draft: false
-          # A stable tag (v1.0.0) is the latest release; a tag with a dash
-          # (v1.1.0-beta.1) stays a prerelease (issue #97).
+          # Grimoire is on the pre-release channel: a tag with a dash
+          # (v0.4.0-beta.1) becomes a prerelease (issue #97).
           prerelease: ${{ contains(github.ref_name, '-') }}
           body: |
             ## Installation
@@ -216,8 +216,8 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           draft: false
-          # A stable tag (v1.0.0) is the latest release; a tag with a dash
-          # (v1.1.0-beta.1) stays a prerelease (issue #97).
+          # Grimoire is on the pre-release channel: a tag with a dash
+          # (v0.4.0-beta.1) becomes a prerelease (issue #97).
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             src-tauri/target/release/bundle/nsis/*-setup.exe

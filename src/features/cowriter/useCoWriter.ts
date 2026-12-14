@@ -222,8 +222,8 @@ export function useCoWriter(
     void applyProviderSelection(provider);
   }, [canUseNative, projectPath, isDisclosureAccepted, applyProviderSelection]);
 
-  const handleApiKeySave = useCallback(async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleApiKeySave = useCallback(async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!canUseNative || !projectPath || !apiKeyDraft.trim()) return;
     try {
       await setProviderApiKey(projectPath, activeProvider, apiKeyDraft.trim());

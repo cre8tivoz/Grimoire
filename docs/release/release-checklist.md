@@ -25,9 +25,13 @@ This DMG is unsigned and not notarized. macOS may block first launch. To open it
 
 ## Tag And Release
 
+Grimoire stays on the pre-release channel until 1.0. A tag with a dash
+(`v0.4.0-beta.1`) publishes as a prerelease; a plain tag (`v1.0.0`) publishes as
+the latest release. Use a dash tag for now.
+
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.4.0-beta.1
+git push origin v0.4.0-beta.1
 ```
 
 The release workflow should create a draft release with Apple Silicon and Intel DMGs plus SHA-256 checksums attached.

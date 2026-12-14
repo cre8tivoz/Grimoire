@@ -332,7 +332,9 @@ fn demo_project_dir(app: &tauri::AppHandle) -> CommandResult<PathBuf> {
 }
 
 #[tauri::command]
-pub fn project_demo_open(app: tauri::AppHandle) -> CommandResult<ProjectMetadata> {
+pub async fn project_demo_open(app: tauri::AppHandle) -> CommandResult<ProjectMetadata> {
+    // Async so the work runs off the UI thread: building and seeding the demo
+    // must never freeze the window, however slow the disk is.
     let project_dir = demo_project_dir(&app)?;
     open_or_create_demo(&project_dir)
 }
@@ -348,7 +350,38 @@ fn open_or_create_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMe
         {
             Err(creation_in_progress_error(project_dir))
         }
-        Ok(_) => open_existing_demo(project_dir),
+        Ok(_) if folder_is_a_crashed_demo_create(project_dir) => {
+            // A demo create that an older build ran in place can die before
+            // the marker, leaving only our stale lock file. That folder holds
+            // no user data, so build it again instead of failing every load.
+            fs::remove_dir_all(project_dir).map_err(|error| {
+                format!(
+                    "Could not clear the unfinished demo at {}: {error}",
+                    project_dir.display()
+                )
+            })?;
+            create_demo_atomically(project_dir)
+        }
+        Ok(_) => match open_existing_demo(project_dir) {
+            Ok(metadata) => Ok(metadata),
+            // A marked folder is ours. When it no longer opens, keeping it
+            // would make Load Demo fail on every attempt, so rebuild it. A
+            // lock means another window is using it: report that, never
+            // rebuild under a live reader.
+            Err(error) if is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) => {
+                let lower = error.to_lowercase();
+                if lower.contains("locked") || lower.contains("busy") {
+                    Err(format!(
+                        "{error} Close any other Grimoire window and try Load Demo again."
+                    ))
+                } else {
+                    rebuild_demo(project_dir).map_err(|rebuild_error| {
+                        format!("{error} The damaged demo could not be rebuilt: {rebuild_error}")
+                    })
+                }
+            }
+            Err(error) => Err(error),
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             create_demo_atomically(project_dir)
         }
@@ -356,6 +389,60 @@ fn open_or_create_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMe
             "Could not inspect the demo folder at {}: {error}",
             project_dir.display()
         )),
+    }
+}
+
+/// True for a folder that holds only a stale create lock: a demo build from
+/// an older, non-atomic create that died before it wrote the marker. Nothing
+/// there is user data.
+fn folder_is_a_crashed_demo_create(project_dir: &std::path::Path) -> bool {
+    if is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) {
+        return false;
+    }
+    let lock = project_dir.join(CREATE_LOCK_FILE);
+    if !is_regular_file(&lock) || lock_is_held(&lock) {
+        return false;
+    }
+    match fs::read_dir(project_dir) {
+        Ok(entries) => entries
+            .flatten()
+            .all(|entry| entry.file_name() == CREATE_LOCK_FILE),
+        Err(_) => false,
+    }
+}
+
+/// Replace a marked demo that no longer opens. The marker proves the folder
+/// is ours, so a damaged demo is rebuilt instead of failing every load. The
+/// old folder is moved aside first and put back if the rebuild fails.
+fn rebuild_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMetadata> {
+    let parent = project_dir.parent().ok_or_else(|| {
+        format!(
+            "Could not rebuild the demo folder at {}: the parent folder is missing.",
+            project_dir.display()
+        )
+    })?;
+    let damaged_dir = parent.join(format!(
+        "{DEMO_STAGING_PREFIX}damaged-{}",
+        crate::helpers::timestamp_nanos()
+    ));
+    fs::rename(project_dir, &damaged_dir).map_err(|error| {
+        format!(
+            "Could not move the damaged demo folder at {} aside: {error}",
+            project_dir.display()
+        )
+    })?;
+    match create_demo_atomically(project_dir) {
+        Ok(metadata) => {
+            let _ = fs::remove_dir_all(&damaged_dir);
+            Ok(metadata)
+        }
+        Err(error) => {
+            // Leave the original in place when the rebuild did not publish.
+            if fs::symlink_metadata(project_dir).is_err() {
+                let _ = fs::rename(&damaged_dir, project_dir);
+            }
+            Err(error)
+        }
     }
 }
 
@@ -1002,6 +1089,30 @@ mod tests {
     }
 
     #[test]
+    fn demo_open_rebuilds_a_damaged_demo() {
+        // A demo whose database no longer opens must not block Load Demo
+        // forever. The marker proves the folder is ours, so it is rebuilt.
+        let project_dir = demo_test_dir("damaged");
+        open_or_create_demo(&project_dir).unwrap();
+        let _ = fs::remove_file(project_dir.join("grimoire.sqlite-wal"));
+        let _ = fs::remove_file(project_dir.join("grimoire.sqlite-shm"));
+        fs::write(project_dir.join("grimoire.sqlite"), b"not a database").unwrap();
+
+        let rebuilt = open_or_create_demo(&project_dir).unwrap();
+
+        assert_eq!(rebuilt.name, DEMO_PROJECT_NAME);
+        let connection =
+            rusqlite::Connection::open(project_dir.join("grimoire.sqlite")).unwrap();
+        let items: i64 = connection
+            .query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
+            .unwrap();
+        assert!(items > 0, "the rebuilt demo is seeded");
+        drop(connection);
+
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
     fn demo_open_refuses_an_empty_unmarked_folder() {
         let project_dir = demo_test_dir("empty");
         fs::create_dir_all(&project_dir).unwrap();
@@ -1028,16 +1139,18 @@ mod tests {
     }
 
     #[test]
-    fn demo_open_refuses_an_unmarked_folder_with_a_leftover_lock() {
-        // A lock file left by a crashed run holds no OS lock, so it is not a
-        // live publish. The folder still has no demo marker, so it is refused.
+    fn demo_open_recovers_an_unmarked_folder_with_a_leftover_lock() {
+        // A create that died before the marker leaves only its stale lock.
+        // The folder holds no user data, so it is rebuilt instead of leaving
+        // Load Demo broken on every later attempt.
         let project_dir = demo_test_dir("lock_leftover");
         fs::create_dir_all(&project_dir).unwrap();
         fs::write(project_dir.join(CREATE_LOCK_FILE), "other").unwrap();
 
-        let err = open_or_create_demo(&project_dir).unwrap_err();
-        assert!(err.contains("not the Grimoire Demo"));
-        assert!(!project_dir.join(DEMO_MARKER_FILE).exists());
+        let demo = open_or_create_demo(&project_dir).unwrap();
+
+        assert_eq!(demo.name, DEMO_PROJECT_NAME);
+        assert!(project_dir.join(DEMO_MARKER_FILE).is_file());
 
         let _ = fs::remove_dir_all(&project_dir);
     }
@@ -1088,6 +1201,8 @@ mod tests {
         let project_dir = demo_test_dir("foreign");
         fs::create_dir_all(&project_dir).unwrap();
         fs::write(project_dir.join("notes.txt"), "user notes").unwrap();
+        // Even a stale lock does not make user files a crashed demo create.
+        fs::write(project_dir.join(CREATE_LOCK_FILE), "other").unwrap();
 
         let err = open_or_create_demo(&project_dir).unwrap_err();
         assert!(err.contains("not the Grimoire Demo"));

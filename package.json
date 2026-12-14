@@ -1,7 +1,7 @@
 {
   "name": "grimoire",
   "private": true,
-  "version": "1.0.0",
+  "version": "0.4.0-beta.1",
   "description": "A local-first writing studio for macOS and Windows, with Grimoire Vault memory and optional AI assistance.",
   "author": "Witch Daddy Labs",
   "license": "MIT",

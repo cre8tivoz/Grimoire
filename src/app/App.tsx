@@ -156,6 +156,9 @@ export function App() {
   // Project picker state
   const [pickerName, setPickerName] = useState("");
   const [pickerParentDir, setPickerParentDir] = useState("");
+  /** A Load Demo failure stays on the picker, where the Dock cannot cover it. */
+  const [pickerError, setPickerError] = useState<string | null>(null);
+  const [demoLoading, setDemoLoading] = useState(false);
   /** A project folder chosen for repair, even when its live database cannot open. */
   const [recoveryPath, setRecoveryPath] = useState<string | null>(null);
 
@@ -662,12 +665,21 @@ export function App() {
   }, [loadProjectIntoWorkspace, showToast]);
 
   const handleLoadDemo = useCallback(async () => {
+    setDemoLoading(true);
     try {
       const metadata = await openDemoProject();
       await loadProjectIntoWorkspace(metadata);
+      // Clear only after success, so a retry keeps its panel and label.
+      setPickerError(null);
     } catch (error) {
       console.error("[Grimoire] demo project open failed:", error);
-      showToast(describeError(error));
+      // The view switches to the workspace before the tree loads, so the
+      // picker may already be gone. The toast covers that case; the panel
+      // keeps the reason and the retry when the picker is still shown.
+      setPickerError(describeError(error));
+      showToast(`Load Demo failed: ${describeError(error)}`);
+    } finally {
+      setDemoLoading(false);
     }
   }, [loadProjectIntoWorkspace, showToast]);
 
@@ -818,22 +830,27 @@ export function App() {
 
   // Title/content changes
   const handleTitleChange = useCallback((v: string) => {
+    // No item is open, so there is nothing to save the text to. The field is
+    // disabled in that state; this guard only catches a stray change event.
+    if (!activeItem) return;
     setEditorTitle(v);
     editorValuesRef.current = { ...editorValuesRef.current, title: v };
     if (canUseNative) {
       recordPendingEdit({ title: v, content: editorContent });
       setSaveState("editing"); setSaveError(null);
     } else setSaveState("preview");
-  }, [canUseNative, editorContent, recordPendingEdit]);
+  }, [activeItem, canUseNative, editorContent, recordPendingEdit]);
 
   const handleContentChange = useCallback((v: string) => {
+    // Same rule as the title: text typed with no item open would be lost.
+    if (!activeItem) return;
     setEditorContent(v);
     editorValuesRef.current = { ...editorValuesRef.current, content: v };
     if (canUseNative) {
       recordPendingEdit({ title: editorTitle, content: v });
       setSaveState("editing"); setSaveError(null);
     } else setSaveState("preview");
-  }, [canUseNative, editorTitle, recordPendingEdit]);
+  }, [activeItem, canUseNative, editorTitle, recordPendingEdit]);
 
   // Toggle node
   const toggleNode = useCallback((nodeId: string) => {
@@ -925,7 +942,7 @@ export function App() {
             {focusMode ? "Exit Focus" : "Focus"}
           </button>
           {canUseNative && (
-            <button className="icon-button" type="button" aria-label="New Project" title="New Project" onClick={() => setView("picker")}>
+            <button className="icon-button" type="button" aria-label="New Project" title="New Project" onClick={() => { setPickerError(null); setView("picker"); }}>
               <Plus size={17} aria-hidden="true" />
             </button>
           )}
@@ -1006,10 +1023,36 @@ export function App() {
               <button className="button button-secondary" type="button" onClick={handleChooseRecoveryProject}>
                 <History size={16} /> Restore from Backup
               </button>
-              <button className="button button-secondary" type="button" onClick={handleLoadDemo}>
-                <FileText size={16} /> Load Demo
+              <button
+                className="button button-secondary"
+                type="button"
+                onClick={handleLoadDemo}
+                disabled={demoLoading}
+              >
+                {demoLoading
+                  ? <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+                  : <FileText size={16} />}
+                {demoLoading ? "Loading demo…" : "Load Demo"}
               </button>
             </div>
+
+            {pickerError && (
+              <div className="project-picker-error" role="alert">
+                <AlertTriangle size={16} aria-hidden="true" />
+                <div>
+                  <strong>Load Demo failed.</strong>
+                  <span>{pickerError}</span>
+                  <button
+                    className="text-button"
+                    type="button"
+                    onClick={() => void handleLoadDemo()}
+                    disabled={demoLoading}
+                  >
+                    {demoLoading ? "Trying again…" : "Try again"}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {recentProjects.length > 0 && (
               <div className="project-picker-recent">
@@ -1234,12 +1277,23 @@ export function App() {
               </div>
             </div>
 
+            {project && !activeItem ? (
+              <div className="canvas-empty" role="status">
+                <Feather size={22} aria-hidden="true" />
+                <h2>This project has no items yet</h2>
+                <p>
+                  Use the + Item button in the Vault panel to create your first item.
+                  Its text appears here, and Grimoire saves it as you type.
+                </p>
+              </div>
+            ) : null}
+
             <label className="sr-only" htmlFor="canvas-title">Title</label>
             <input
               id="canvas-title" className="title-input" value={editorTitle}
               onChange={e => handleTitleChange(e.target.value)}
               placeholder="Untitled"
-              disabled={archivingItemIds.has(loadedItemId)}
+              disabled={!activeItem || archivingItemIds.has(loadedItemId)}
             />
 
             <label className="sr-only" htmlFor="canvas-editor">Editor</label>
@@ -1247,9 +1301,15 @@ export function App() {
               id="canvas-editor" className="editor-surface editor-textarea"
               value={editorContent}
               onChange={e => handleContentChange(e.target.value)}
-              placeholder={canUseNative ? "Start writing your story…" : "Create or open a project to start writing."}
+              placeholder={
+                !project
+                  ? "Create or open a project to start writing."
+                  : !activeItem
+                    ? "Create an item in the Vault panel to start writing."
+                    : "Start writing your story…"
+              }
               style={{ flex: 1, minHeight: 300 }}
-              disabled={archivingItemIds.has(loadedItemId)}
+              disabled={!activeItem || archivingItemIds.has(loadedItemId)}
             />
 
             {saveError && (
@@ -1351,7 +1411,7 @@ export function App() {
               onCowriterPromptChange={(v) => coWriter.setCowriterPrompt(v)}
               onRunCowriter={coWriter.onRunCowriter}
               onInsertAnswer={coWriter.onInsertAnswer}
-              insertDisabled={archivingItemIds.has(loadedItemId)}
+              insertDisabled={!activeItem || archivingItemIds.has(loadedItemId)}
               onCopyAnswer={coWriter.onCopyAnswer}
               onDiscardAnswer={coWriter.onDiscardAnswer}
               onRewriteClean={coWriter.onRewriteClean}
@@ -1397,7 +1457,7 @@ export function App() {
         onProviderChange={(p) => { coWriter.onProviderSelection(p); }}
         apiKey={coWriter.apiKeyDraft}
         onApiKeyChange={coWriter.setApiKeyDraft}
-        onApiKeySave={() => { coWriter.onApiKeySave(new Event('submit') as any); }}
+        onApiKeySave={() => void coWriter.onApiKeySave()}
         onApiKeyDelete={() => { coWriter.onApiKeyDelete(); }}
         hasApiKey={coWriter.activeProviderSettings?.apiKeyPresent ?? false}
       />
