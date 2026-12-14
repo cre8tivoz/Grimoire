@@ -66,6 +66,25 @@ are known and accepted (#114, #115):
 The create path writes one empty project, and the normal case is one creator
 on one machine. These limits are low severity for that reason.
 
+## Continuous Integration
+
+`.github/workflows/ci.yml` runs the Linux `verify` job on pull requests, on every
+push to `main`, on `v*` tags and on manual runs. The rule for `main` is **allow
+direct pushes, but check them**: a push that skips a pull request still runs
+`verify`, so a red run shows on `main`. Nothing is blocked by branch protection.
+Doc-only changes (`**/*.md`, `docs/**`) skip the run.
+
+Cost policy: the runners are paid per minute against the account allowance, so
+CI stays on the cheapest runner that covers the job.
+
+- `verify` runs on `ubuntu-latest` and takes about 4 minutes: roughly $0.02 per
+  merge to `main`.
+- No macOS runner runs on a pull request or a merge. macOS, Windows installers
+  and DMGs are built only by `release.yml` on a tag or a manual run.
+
+The policy in one line: cheap Linux checks on every change, product builds only
+at release.
+
 ## Pull Requests
 
 Branch pattern: `sprintN/description` → PR → review → merge. No direct pushes to `main`.
