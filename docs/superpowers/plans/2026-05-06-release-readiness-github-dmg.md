@@ -50,7 +50,7 @@ The release target is an unsigned community DMG published through GitHub Release
 - Modify: `src/styles/global.css` for layout, focus, contrast, responsive desktop behavior, and onboarding polish.
 - Modify: `src-tauri/src/main.rs` for native commands, project open/create, export hardening, and testable helpers.
 - Modify: `src-tauri/src/ai/mod.rs` and possibly split provider adapters if provider code keeps growing.
-- Modify: `src-tauri/tauri.conf.json` for DMG targets, icons, bundle metadata, and CSP hardening.
+- Modify: `src-tauri/tauri.conf.json` for DMG targets, icons and bundle metadata. CSP hardening is done (issue #144); the policy and every allowed source are in [SECURITY.md](../../../SECURITY.md#content-security-policy). Do not set `csp` back to `null`.
 - Modify: `src-tauri/Cargo.toml` for license, repository, and package metadata.
 - Modify: `package.json` for build/test/package/release scripts.
 - Create: `LICENSE`.
