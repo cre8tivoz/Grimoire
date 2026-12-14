@@ -1419,6 +1419,7 @@ pub fn storyplan_regenerate(
             crate::models::WardScanResponse {
                 hits: Vec::new(),
                 has_blocking_hits: false,
+                cliches: Vec::new(),
             }
         };
         candidates.push(StoryRegenerateCandidate {
@@ -1905,6 +1906,7 @@ mod tests {
                 count: 2,
             }],
             has_blocking_hits: true,
+            cliches: Vec::new(),
         };
 
         // What the buggy code stored: the whole object.

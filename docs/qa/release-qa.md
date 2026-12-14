@@ -1,5 +1,7 @@
 # Release QA
 
+> _Current 1.0 status lives in [1.0-release-qa.md](1.0-release-qa.md)._
+>
 > _Historical evidence from the v0.1.0 macOS release era. In this log "Palace" is today's "Vault", and "macOS Keychain" is now the cross-platform OS credential store (`keyring`). Forward-looking status lives in [README](../../README.md)._
 
 Date: 2026-05-06

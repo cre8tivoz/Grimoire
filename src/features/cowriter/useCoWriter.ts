@@ -5,7 +5,7 @@ import type { SearchChunkResult } from "../../app/vault";
 import type { AiProviderKind, AiProviderModelsResponse, AiProviderSettings } from "../../app/ai";
 import { cloudProvider, providerLabels } from "../../app/ai";
 import type { AsyncState, ToolSectionId } from "../../components/types";
-import type { BannedWord, WardScanHit, WardSeverity } from "../../app/vault";
+import type { BannedWord, ClicheHit, WardScanHit, WardSeverity } from "../../app/vault";
 import {
   getProviderSettings, saveProviderSettings, setProviderApiKey, deleteProviderApiKey,
   acceptCloudDisclosure, selectProvider, listProviderModels, chatWithVault,
@@ -58,6 +58,7 @@ export function useCoWriter(
   const [cowriterError, setCowriterError] = useState<string | null>(null);
   const [retrievalResults, setRetrievalResults] = useState<SearchChunkResult[]>([]);
   const [answerWardHits, setAnswerWardHits] = useState<WardScanHit[]>([]);
+  const [answerClicheHits, setAnswerClicheHits] = useState<ClicheHit[]>([]);
 
   // Wards state
   const [wards, setWards] = useState<BannedWord[]>([]);
@@ -101,6 +102,7 @@ export function useCoWriter(
     setCowriterError(null);
     setRetrievalResults([]);
     setAnswerWardHits([]);
+    setAnswerClicheHits([]);
     setWards([]);
   }, [projectPath, resetToken]);
 
@@ -296,6 +298,7 @@ export function useCoWriter(
         confidence: "high" as const,
       })));
       setAnswerWardHits(response.wardHits);
+      setAnswerClicheHits(response.clicheHits ?? []);
     } catch (err) {
       // A failure from project A must not mark project B as failed either.
       if (projectGenerationRef.current !== generation) return;
@@ -472,7 +475,7 @@ export function useCoWriter(
     cloudConsentBusy: disclosureBusy, cloudConsentError: disclosureError,
     // Cowriter
     cowriterPrompt, cowriterState, cowriterStatus, cowriterAnswer, cowriterError,
-    retrievalResults, answerWardHits,
+    retrievalResults, answerWardHits, answerClicheHits,
     // Wards
     wards, wardInput, wardSeverity, wardState, wardStatus,
     // UI

@@ -230,11 +230,22 @@ pub struct WardScanHit {
     pub count: usize,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ClicheHit {
+    pub value: String,
+    pub count: usize,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WardScanResponse {
+    /// Hits from the writer's own ward list. These can warn or block.
     pub hits: Vec<WardScanHit>,
     pub has_blocking_hits: bool,
+    /// Hits from the fixed cliché phrase list. Separate from the wards, and a
+    /// warning only: a cliché never blocks an answer.
+    pub cliches: Vec<ClicheHit>,
 }
 
 // ── Co-Writer grounded chat ──
@@ -268,6 +279,7 @@ pub struct ChatWithVaultResponse {
     pub text: String,
     pub citations: Vec<ChatWithVaultCitation>,
     pub ward_hits: Vec<WardScanHit>,
+    pub cliche_hits: Vec<ClicheHit>,
     pub request_id: Option<String>,
 }
 

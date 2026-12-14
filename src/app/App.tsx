@@ -3,7 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   BookOpenText, ChevronLeft, ChevronRight, Feather,
   Loader2, Moon, SunMedium, Plus, Archive, FileText,
-  AlertTriangle, X, Search, Settings, Download, ScrollText, FolderOpen, History,
+  AlertTriangle, X, Search, Settings, Download, ScrollText,
 } from "lucide-react";
 import {
   createProject, openDemoProject, openProject,
@@ -29,6 +29,7 @@ import { VaultTree } from "../features/vault/VaultTree";
 import { StoryPlanPanel } from "../features/storyplan/StoryPlanPanel";
 import { providerLabels } from "./ai";
 import { usePromptDialog } from "./PromptDialog";
+import { ProjectPicker } from "../features/projects/ProjectPicker";
 
 // ── Types ──
 type TauriState = "checking" | "awake" | "browser";
@@ -154,13 +155,8 @@ export function App() {
   const [searchResults, setSearchResults] = useState<{ id: string; title: string; snippet: string }[]>([]);
 
   // Project picker state
-  const [pickerName, setPickerName] = useState("");
-  const [pickerParentDir, setPickerParentDir] = useState("");
-  /** A Load Demo failure stays on the picker, where the Dock cannot cover it. */
-  const [pickerError, setPickerError] = useState<string | null>(null);
   /** A failed reopen of the last project, with its reason, on the picker. */
   const [restoreError, setRestoreError] = useState<string | null>(null);
-  const [demoLoading, setDemoLoading] = useState(false);
   /** A project folder chosen for repair, even when its live database cannot open. */
   const [recoveryPath, setRecoveryPath] = useState<string | null>(null);
 
@@ -720,13 +716,15 @@ export function App() {
     }
   }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
 
-  const handleChooseProjectLocation = useCallback(async () => {
+  /** Shows the folder picker and gives the chosen parent folder to the picker. */
+  const handleChooseProjectLocation = useCallback(async (): Promise<string | null> => {
     try {
       const selected = await open({ directory: true, multiple: false, title: "Choose Project Location" });
-      if (selected && typeof selected === "string") setPickerParentDir(selected);
+      return selected && typeof selected === "string" ? selected : null;
     } catch (error) {
       console.error("[Grimoire] project location picker failed:", error);
       showToast(describeError(error));
+      return null;
     }
   }, [showToast]);
 
@@ -743,6 +741,26 @@ export function App() {
       showToast(describeError(error));
     }
   }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
+
+  const handleOpenRecentProject = useCallback(async (recent: RecentProject) => {
+    const requestId = beginProjectOpen();
+    try {
+      await loadProjectIntoWorkspace(await openProject(recent.path), { requestId });
+    } catch (error) {
+      // Say WHY. A stale entry pointing at a moved or deleted folder is the
+      // common case, and "Could not open project." alone left the writer guessing.
+      console.error("[Grimoire] recent project open failed:", recent.path, error);
+      showToast(describeError(error));
+      removeRecentProject(recent.path);
+      setRecentProjects(getRecentProjects());
+    }
+  }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
+
+  const handleRemoveRecentProject = useCallback((recent: RecentProject) => {
+    removeRecentProject(recent.path);
+    setRecentProjects(getRecentProjects());
+    showToast(`Removed "${recent.name}" from recent projects.`);
+  }, [showToast]);
 
   /** Pick a project folder for repair without opening its database. */
   const handleChooseRecoveryProject = useCallback(async () => {
@@ -774,25 +792,24 @@ export function App() {
     }
   }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
 
-  const handleLoadDemo = useCallback(async () => {
+  /** Opens the demo. Resolves null on success, or the reason it failed. */
+  const handleLoadDemo = useCallback(async (): Promise<string | null> => {
     // Claim before the first await, so a launch restore cannot publish over it.
     const requestId = beginProjectOpen();
-    setDemoLoading(true);
     try {
       const metadata = await openDemoProject();
       // Strict: the demo is seeded, so a vault that does not load is a failure.
       // It must not open an empty workspace that looks like a broken button.
       await loadProjectIntoWorkspace(metadata, { strict: true, requestId });
-      // Clear only after success, so a retry keeps its panel and label.
-      setPickerError(null);
+      return null;
     } catch (error) {
       console.error("[Grimoire] demo project open failed:", error);
       // The view stays on the picker until the demo is fully open, so the
-      // reason and the retry stay in front of the writer (#157).
-      setPickerError(describeError(error));
-      showToast(`Load Demo failed: ${describeError(error)}`);
-    } finally {
-      setDemoLoading(false);
+      // reason and the retry stay in front of the writer (#157). The picker
+      // shows the reason; the toast repeats it for the writer who misses it.
+      const reason = describeError(error);
+      showToast(`Load Demo failed: ${reason}`);
+      return reason;
     }
   }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
 
@@ -1072,7 +1089,7 @@ export function App() {
             {focusMode ? "Exit Focus" : "Focus"}
           </button>
           {canUseNative && (
-            <button className="icon-button" type="button" aria-label="New Project" title="New Project" onClick={() => { setPickerError(null); setView("picker"); }}>
+            <button className="icon-button" type="button" aria-label="New Project" title="New Project" onClick={() => setView("picker")}>
               <Plus size={17} aria-hidden="true" />
             </button>
           )}
@@ -1081,168 +1098,18 @@ export function App() {
 
       {/* Project picker */}
       {view === "picker" && (
-        <section className="project-picker" role="dialog" aria-label="Open or create project">
-          <div className="project-picker-inner">
-            <div className="project-picker-header">
-              <BookOpenText size={32} style={{ color: "var(--accent-bronze-bright)" }} />
-              <h2>Welcome to Grimoire</h2>
-              <p className="project-picker-subtitle">
-                Local-first writing studio with Vault memory.
-              </p>
-            </div>
-
-            {bootError && (
-              <div className="project-picker-error" role="alert">
-                <AlertTriangle size={15} aria-hidden="true" />
-                <div>
-                  <strong>The desktop backend is unreachable.</strong>
-                  <span>{bootError}</span>
-                  <span className="project-picker-error-hint">
-                    Project actions are disabled until this is resolved.
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {restoreError && (
-              <div className="project-picker-error" role="alert">
-                <AlertTriangle size={15} aria-hidden="true" />
-                <div>
-                  <strong>Your last project did not open.</strong>
-                  <span>{restoreError}</span>
-                  <span className="project-picker-error-hint">
-                    Choose a project below, or create a new one.
-                  </span>
-                </div>
-              </div>
-            )}
-
-            <div className="project-picker-actions">
-              <div className="project-picker-create">
-                <div className="project-picker-location">
-                  <button
-                    className="button button-secondary"
-                    type="button"
-                    onClick={() => void handleChooseProjectLocation()}
-                  >
-                    <FolderOpen size={15} aria-hidden="true" /> Choose location
-                  </button>
-                  <span
-                    className="project-picker-location-path"
-                    title={pickerParentDir || "Documents/Grimoire Projects"}
-                  >
-                    {pickerParentDir ? compactPath(pickerParentDir) : "Default: Documents/Grimoire Projects"}
-                  </span>
-                </div>
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (pickerName.trim()) {
-                      const created = await handleCreateProject(pickerName.trim(), pickerParentDir || undefined);
-                      // Keep the name and location so a retry uses the same folder.
-                      if (created) {
-                        setPickerName("");
-                        setPickerParentDir("");
-                      }
-                    }
-                  }}
-                >
-                  <input
-                    className="input"
-                    type="text"
-                    placeholder="Project name"
-                    value={pickerName}
-                    onChange={e => setPickerName(e.target.value)}
-                  />
-                  <button className="button button-primary" type="submit">
-                    <Plus size={16} /> Create New Project
-                  </button>
-                </form>
-              </div>
-
-              <button className="button button-secondary" type="button" onClick={handleOpenProject}>
-                <Archive size={16} /> Open Existing Project
-              </button>
-              <button className="button button-secondary" type="button" onClick={handleChooseRecoveryProject}>
-                <History size={16} /> Restore from Backup
-              </button>
-              <button
-                className="button button-secondary"
-                type="button"
-                onClick={handleLoadDemo}
-                disabled={demoLoading}
-              >
-                {demoLoading
-                  ? <Loader2 size={16} className="animate-spin" aria-hidden="true" />
-                  : <FileText size={16} />}
-                {demoLoading ? "Loading demo…" : "Load Demo"}
-              </button>
-            </div>
-
-            {pickerError && (
-              <div className="project-picker-error" role="alert">
-                <AlertTriangle size={16} aria-hidden="true" />
-                <div>
-                  <strong>Load Demo failed.</strong>
-                  <span>{pickerError}</span>
-                  <button
-                    className="text-button"
-                    type="button"
-                    onClick={() => void handleLoadDemo()}
-                    disabled={demoLoading}
-                  >
-                    {demoLoading ? "Trying again…" : "Try again"}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {recentProjects.length > 0 && (
-              <div className="project-picker-recent">
-                <h3>Recent Projects</h3>
-                <ul className="recent-list">
-                  {recentProjects.map(rp => (
-                    <li key={rp.path} className="recent-project-item">
-                      <button className="recent-project-button" type="button" onClick={async () => {
-                        const requestId = beginProjectOpen();
-                        try { await loadProjectIntoWorkspace(await openProject(rp.path), { requestId }); }
-                        catch (error) {
-                          // Say WHY. A stale entry pointing at a moved or
-                          // deleted folder is the common case, and "Could not
-                          // open project." alone left the writer guessing.
-                          console.error("[Grimoire] recent project open failed:", rp.path, error);
-                          showToast(describeError(error));
-                          removeRecentProject(rp.path);
-                          setRecentProjects(getRecentProjects());
-                        }
-                      }}>
-                        <FileText size={14} aria-hidden="true" />
-                        <div>
-                          <span className="recent-name">{rp.name}</span>
-                          <span className="recent-path">{compactPath(rp.path)}</span>
-                        </div>
-                      </button>
-                      <button
-                        className="icon-button recent-remove-button"
-                        type="button"
-                        aria-label={`Remove "${rp.name}" from recent projects`}
-                        title={`Remove "${rp.name}" from recent projects`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeRecentProject(rp.path);
-                          setRecentProjects(getRecentProjects());
-                          showToast(`Removed "${rp.name}" from recent projects.`);
-                        }}
-                      >
-                        <X size={14} aria-hidden="true" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-        </section>
+        <ProjectPicker
+          bootError={bootError}
+          restoreError={restoreError}
+          recentProjects={recentProjects}
+          onCreateProject={handleCreateProject}
+          onChooseLocation={handleChooseProjectLocation}
+          onOpenProject={handleOpenProject}
+          onChooseRecoveryProject={handleChooseRecoveryProject}
+          onLoadDemo={handleLoadDemo}
+          onOpenRecent={handleOpenRecentProject}
+          onRemoveRecent={handleRemoveRecentProject}
+        />
       )}
 
       {/* Recovery: list and restore a backup before the project database opens. */}
@@ -1536,6 +1403,7 @@ export function App() {
               cowriterError={coWriter.cowriterError}
               retrievalResults={coWriter.retrievalResults}
               answerWardHits={coWriter.answerWardHits}
+              answerClicheHits={coWriter.answerClicheHits}
               wards={coWriter.wards}
               wardInput={coWriter.wardInput}
               wardSeverity={coWriter.wardSeverity}

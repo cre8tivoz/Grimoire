@@ -4,7 +4,7 @@ use crate::ai::{
 };
 use crate::errors::CommandResult;
 use crate::helpers::timestamp;
-use crate::models::{BannedWord, WardScanHit, WardScanResponse};
+use crate::models::{BannedWord, ClicheHit, WardScanHit, WardScanResponse};
 use crate::settings::{get_setting, provider_setting_key, provider_settings, set_setting};
 use keyring::{Entry, Error as KeyringError};
 use rusqlite::{params, Connection};
@@ -911,6 +911,64 @@ pub fn seed_default_banned_words(connection: &Connection) -> CommandResult<()> {
     Ok(())
 }
 
+/// A fixed list of common prose clichés. The check is a word-list scan, not an
+/// AI style check, and the list is separate from the writer's own wards. A hit
+/// is a warning only: no cliché blocks an answer.
+///
+/// Keep entries lowercase and free of a trailing period. A phrase must not
+/// repeat another entry, or one sentence counts twice.
+pub const CLICHE_PHRASES: &[&str] = &[
+    "in the nick of time",
+    "at the end of the day",
+    "only time will tell",
+    "little did he know",
+    "little did she know",
+    "heart skipped a beat",
+    "let out a breath he didn't know",
+    "let out a breath she didn't know",
+    "shiver ran down",
+    "silence was deafening",
+    "stopped in their tracks",
+    "eyes widened in surprise",
+    "sigh of relief",
+    "single tear rolled down",
+    "butterflies in her stomach",
+    "butterflies in his stomach",
+    "white as a sheet",
+    "cold as ice",
+    "time stood still",
+    "calm before the storm",
+    "wave of relief washed over",
+    "without a second thought",
+    "glued to the spot",
+    "dark and stormy night",
+];
+
+/// Lowercase the text and fold every whitespace run to one space, so a phrase
+/// broken across a line break still matches.
+fn normalise_for_phrase_scan(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Count hits from the fixed cliché list. This never reads the project wards.
+pub fn scan_cliches(text: &str) -> Vec<ClicheHit> {
+    let normalised = normalise_for_phrase_scan(text);
+    let mut hits = Vec::new();
+    for phrase in CLICHE_PHRASES {
+        let count = normalised.matches(*phrase).count();
+        if count > 0 {
+            hits.push(ClicheHit {
+                value: (*phrase).to_string(),
+                count,
+            });
+        }
+    }
+    hits
+}
+
 pub fn scan_wards(words: &[BannedWord], text: &str) -> WardScanResponse {
     let lower_text = text.to_lowercase();
     let mut hits = Vec::new();
@@ -934,6 +992,7 @@ pub fn scan_wards(words: &[BannedWord], text: &str) -> WardScanResponse {
     WardScanResponse {
         hits,
         has_blocking_hits,
+        cliches: scan_cliches(text),
     }
 }
 
@@ -1017,7 +1076,7 @@ pub fn chat_with_vault(
         AiProviderKind::GoogleAiStudio => chat_google(connection, &chat_request),
     }?;
 
-    let ward_hits = crate::db::scan_wards_internal(connection, &chat_response.text)?.hits;
+    let scan = crate::db::scan_wards_internal(connection, &chat_response.text)?;
 
     let citations: Vec<crate::models::ChatWithVaultCitation> = retrieval_items
         .into_iter()
@@ -1035,7 +1094,8 @@ pub fn chat_with_vault(
         model: chat_response.model,
         text: chat_response.text,
         citations,
-        ward_hits,
+        ward_hits: scan.hits,
+        cliche_hits: scan.cliches,
         request_id: chat_response.request_id,
     })
 }
@@ -1181,5 +1241,67 @@ mod tests {
         let err = validate_model_name(&long_name).unwrap_err();
         assert!(err.contains("cannot exceed 128 characters"));
         assert!(validate_model_name(&"a".repeat(128)).is_ok());
+    }
+
+    fn test_ward(value: &str, severity: &str) -> BannedWord {
+        BannedWord {
+            id: format!("ward_{value}"),
+            value: value.to_string(),
+            severity: severity.to_string(),
+            is_default: false,
+        }
+    }
+
+    #[test]
+    fn cliche_scan_matches_case_and_whitespace() {
+        let text = "IN THE NICK of time,\nshe said. At the end of the day, only time will tell.";
+        let hits = scan_cliches(text);
+        let values: Vec<&str> = hits.iter().map(|hit| hit.value.as_str()).collect();
+        assert_eq!(
+            values,
+            vec![
+                "in the nick of time",
+                "at the end of the day",
+                "only time will tell",
+            ]
+        );
+        assert!(hits.iter().all(|hit| hit.count == 1));
+    }
+
+    #[test]
+    fn cliche_scan_counts_repeats_of_one_phrase() {
+        let hits = scan_cliches("At the end of the day. At the end of the day.");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].value, "at the end of the day");
+        assert_eq!(hits[0].count, 2);
+    }
+
+    #[test]
+    fn cliche_hits_stay_separate_from_wards_and_never_block() {
+        let words = vec![test_ward("tapestry", "block")];
+        let result = scan_wards(
+            &words,
+            "A tapestry of stars. At the end of the day, only time will tell.",
+        );
+        // The writer's ward and the fixed cliché list stay apart.
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].value, "tapestry");
+        assert!(result.has_blocking_hits, "a blocking ward must still block");
+        assert_eq!(result.cliches.len(), 2);
+        assert!(result
+            .cliches
+            .iter()
+            .all(|hit| CLICHE_PHRASES.iter().any(|phrase| *phrase == hit.value)));
+
+        // A cliché alone is a warning, never a block.
+        let clean = scan_wards(&[], "At the end of the day, only time will tell.");
+        assert!(clean.hits.is_empty());
+        assert!(!clean.has_blocking_hits);
+        assert_eq!(clean.cliches.len(), 2);
+    }
+
+    #[test]
+    fn cliche_scan_ignores_clean_prose() {
+        assert!(scan_cliches("The hero walked through the garden at noon.").is_empty());
     }
 }
