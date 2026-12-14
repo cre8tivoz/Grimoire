@@ -250,6 +250,10 @@ pub fn initialise_database(
     seed_demo: bool,
 ) -> CommandResult<ProjectMetadata> {
     let proj_dir = PathBuf::from(&metadata.project_path);
+    // Migrations, the safety copy and the metadata write all change the
+    // project. Take the shared side of the project gate for the whole call, so
+    // a restore cannot start in the middle of it (#146).
+    let _gate = crate::project_gate::shared(&proj_dir)?;
     if metadata.database_path != ":memory:"
         && !is_safe_project_db_path(&proj_dir, &metadata.database_path)
     {
@@ -308,21 +312,52 @@ pub fn initialise_database(
     Ok(metadata)
 }
 
-pub fn open_project_database(project_path: &str) -> CommandResult<Connection> {
+/// A project connection that holds the project gate while it is open.
+///
+/// Every command reads or writes through this handle, so no command can commit
+/// between a restore's safety copy and the completed replacement (#146).
+/// Deref gives each command the plain `Connection` it already uses.
+pub struct ProjectDatabase {
+    connection: Connection,
+    _gate: crate::project_gate::SharedPermit,
+}
+
+impl std::ops::Deref for ProjectDatabase {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+impl std::ops::DerefMut for ProjectDatabase {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.connection
+    }
+}
+
+pub fn open_project_database(project_path: &str) -> CommandResult<ProjectDatabase> {
     let project_dir = validate_project_dir(PathBuf::from(project_path))?;
-    // A restore replaces the database file. Another command must not open the
-    // same project for writing while that runs.
-    if self::backup::restore_in_progress(&project_dir) {
+    // A restore replaces the database file. Report it at once, so the user gets
+    // a clear message instead of a long wait.
+    if crate::project_gate::restore_in_progress(&project_dir) {
         return Err(
             "The project is being restored from a backup. Try again when it finishes.".to_string(),
         );
     }
+    // The permit lives as long as this handle, so a write cannot span a restore
+    // window. A restore that is about to start holds the command until it
+    // finishes, or reports that the project is busy.
+    let gate = crate::project_gate::shared(&project_dir)?;
     let metadata = read_metadata(&project_dir)?;
     initialise_database(&metadata, false)?;
     let connection = Connection::open(&metadata.database_path)
         .map_err(|error| format!("Could not open SQLite database: {error}"))?;
     configure_project_connection(&connection)?;
-    Ok(connection)
+    Ok(ProjectDatabase {
+        connection,
+        _gate: gate,
+    })
 }
 
 #[cfg(test)]

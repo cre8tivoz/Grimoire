@@ -9,6 +9,7 @@ mod helpers;
 mod instance_lock;
 mod llm;
 mod models;
+mod project_gate;
 mod settings;
 mod storyplan_context;
 
