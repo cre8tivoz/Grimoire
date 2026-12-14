@@ -1,5 +1,5 @@
 // src/features/vault/VaultTree.tsx
-import { ChevronDown, ChevronRight, Archive } from "lucide-react";
+import { ChevronDown, ChevronRight, Archive, Trash2 } from "lucide-react";
 import type {
   VaultDrawerNode,
   VaultHallNode,
@@ -13,6 +13,7 @@ interface VaultTreeProps {
   activeItemId: string;
   expandedNodeIds: Set<string>;
   onArchiveItem: (itemId: string) => void;
+  onDeleteItem: (itemId: string) => void;
   onCreateNode: (nodeType: "wing" | "hall" | "room" | "drawer" | "item", parentId?: string) => void;
   onToggle: (nodeId: string) => void;
   onSelectItem: (itemId: string) => void;
@@ -52,9 +53,10 @@ function TreeBranch({
   );
 }
 
-function DrawerBranch({ drawer, activeItemId, expandedNodeIds, onArchiveItem, onCreateNode, onToggle, onSelectItem }: {
+function DrawerBranch({ drawer, activeItemId, expandedNodeIds, onArchiveItem, onDeleteItem, onCreateNode, onToggle, onSelectItem }: {
   drawer: VaultDrawerNode; activeItemId: string; expandedNodeIds: Set<string>;
-  onArchiveItem: (id: string) => void; onCreateNode: (nodeType: "item", parentId: string) => void; onToggle: (id: string) => void; onSelectItem: (id: string) => void;
+  onArchiveItem: (id: string) => void; onDeleteItem: (id: string) => void;
+  onCreateNode: (nodeType: "item", parentId: string) => void; onToggle: (id: string) => void; onSelectItem: (id: string) => void;
 }) {
   const expanded = expandedNodeIds.has(drawer.id);
   return (
@@ -67,11 +69,19 @@ function DrawerBranch({ drawer, activeItemId, expandedNodeIds, onArchiveItem, on
           onClick={() => onSelectItem(item.id)} role="button" tabIndex={0}
           aria-selected={item.id === activeItemId}
           title={item.title}
-          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelectItem(item.id); } }}>
+          onKeyDown={(e) => {
+            // Keys from the action buttons belong to those buttons. Only the
+            // row itself selects the item.
+            if (e.target !== e.currentTarget) return;
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelectItem(item.id); }
+          }}>
           <span>{item.title}</span>
           <div className="tree-item-actions">
             <button type="button" aria-label={`Archive ${item.title}`} title={`Archive ${item.title}`} onClick={(e) => { e.stopPropagation(); onArchiveItem(item.id); }}>
               <Archive size={12} aria-hidden="true" />
+            </button>
+            <button type="button" aria-label={`Delete ${item.title}`} title={`Delete ${item.title}`} onClick={(e) => { e.stopPropagation(); onDeleteItem(item.id); }}>
+              <Trash2 size={12} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -80,9 +90,10 @@ function DrawerBranch({ drawer, activeItemId, expandedNodeIds, onArchiveItem, on
   );
 }
 
-function RoomBranch({ room, activeItemId, expandedNodeIds, onArchiveItem, onCreateNode, onToggle, onSelectItem }: {
+function RoomBranch({ room, activeItemId, expandedNodeIds, onArchiveItem, onDeleteItem, onCreateNode, onToggle, onSelectItem }: {
   room: VaultRoomNode; activeItemId: string; expandedNodeIds: Set<string>;
-  onArchiveItem: (id: string) => void; onCreateNode: (nodeType: "drawer" | "item", parentId: string) => void; onToggle: (id: string) => void; onSelectItem: (id: string) => void;
+  onArchiveItem: (id: string) => void; onDeleteItem: (id: string) => void;
+  onCreateNode: (nodeType: "drawer" | "item", parentId: string) => void; onToggle: (id: string) => void; onSelectItem: (id: string) => void;
 }) {
   const expanded = expandedNodeIds.has(room.id);
   return (
@@ -91,15 +102,16 @@ function RoomBranch({ room, activeItemId, expandedNodeIds, onArchiveItem, onCrea
         <button className="text-button" type="button" aria-label={`New Drawer in ${room.name}`} title={`New Drawer in ${room.name}`} onClick={() => onCreateNode("drawer", room.id)}>New Drawer</button>
       </div>
       {room.drawers.map((drawer) => (
-        <DrawerBranch key={drawer.id} drawer={drawer} activeItemId={activeItemId} expandedNodeIds={expandedNodeIds} onArchiveItem={onArchiveItem} onCreateNode={onCreateNode} onToggle={onToggle} onSelectItem={onSelectItem} />
+        <DrawerBranch key={drawer.id} drawer={drawer} activeItemId={activeItemId} expandedNodeIds={expandedNodeIds} onArchiveItem={onArchiveItem} onDeleteItem={onDeleteItem} onCreateNode={onCreateNode} onToggle={onToggle} onSelectItem={onSelectItem} />
       ))}
     </TreeBranch>
   );
 }
 
-function HallBranch({ hall, activeItemId, expandedNodeIds, onArchiveItem, onCreateNode, onToggle, onSelectItem }: {
+function HallBranch({ hall, activeItemId, expandedNodeIds, onArchiveItem, onDeleteItem, onCreateNode, onToggle, onSelectItem }: {
   hall: VaultHallNode; activeItemId: string; expandedNodeIds: Set<string>;
-  onArchiveItem: (id: string) => void; onCreateNode: (nodeType: "room" | "drawer" | "item", parentId: string) => void; onToggle: (id: string) => void; onSelectItem: (id: string) => void;
+  onArchiveItem: (id: string) => void; onDeleteItem: (id: string) => void;
+  onCreateNode: (nodeType: "room" | "drawer" | "item", parentId: string) => void; onToggle: (id: string) => void; onSelectItem: (id: string) => void;
 }) {
   const expanded = expandedNodeIds.has(hall.id);
   return (
@@ -108,15 +120,16 @@ function HallBranch({ hall, activeItemId, expandedNodeIds, onArchiveItem, onCrea
         <button className="text-button" type="button" aria-label={`New Room in ${hall.name}`} title={`New Room in ${hall.name}`} onClick={() => onCreateNode("room", hall.id)}>New Room</button>
       </div>
       {hall.rooms.map((room) => (
-        <RoomBranch key={room.id} room={room} activeItemId={activeItemId} expandedNodeIds={expandedNodeIds} onArchiveItem={onArchiveItem} onCreateNode={onCreateNode} onToggle={onToggle} onSelectItem={onSelectItem} />
+        <RoomBranch key={room.id} room={room} activeItemId={activeItemId} expandedNodeIds={expandedNodeIds} onArchiveItem={onArchiveItem} onDeleteItem={onDeleteItem} onCreateNode={onCreateNode} onToggle={onToggle} onSelectItem={onSelectItem} />
       ))}
     </TreeBranch>
   );
 }
 
-function WingBranch({ wing, activeItemId, expandedNodeIds, onArchiveItem, onCreateNode, onToggle, onSelectItem }: {
+function WingBranch({ wing, activeItemId, expandedNodeIds, onArchiveItem, onDeleteItem, onCreateNode, onToggle, onSelectItem }: {
   wing: VaultWingNode; activeItemId: string; expandedNodeIds: Set<string>;
-  onArchiveItem: (id: string) => void; onCreateNode: (nodeType: "hall" | "room" | "drawer" | "item", parentId: string) => void; onToggle: (id: string) => void; onSelectItem: (id: string) => void;
+  onArchiveItem: (id: string) => void; onDeleteItem: (id: string) => void;
+  onCreateNode: (nodeType: "hall" | "room" | "drawer" | "item", parentId: string) => void; onToggle: (id: string) => void; onSelectItem: (id: string) => void;
 }) {
   const expanded = expandedNodeIds.has(wing.id);
   return (
@@ -125,13 +138,13 @@ function WingBranch({ wing, activeItemId, expandedNodeIds, onArchiveItem, onCrea
         <button className="text-button" type="button" aria-label={`New Hall in ${wing.name}`} title={`New Hall in ${wing.name}`} onClick={() => onCreateNode("hall", wing.id)}>New Hall</button>
       </div>
       {wing.halls.map((hall) => (
-        <HallBranch key={hall.id} hall={hall} activeItemId={activeItemId} expandedNodeIds={expandedNodeIds} onArchiveItem={onArchiveItem} onCreateNode={onCreateNode} onToggle={onToggle} onSelectItem={onSelectItem} />
+        <HallBranch key={hall.id} hall={hall} activeItemId={activeItemId} expandedNodeIds={expandedNodeIds} onArchiveItem={onArchiveItem} onDeleteItem={onDeleteItem} onCreateNode={onCreateNode} onToggle={onToggle} onSelectItem={onSelectItem} />
       ))}
     </TreeBranch>
   );
 }
 
-export function VaultTree({ tree, activeItemId, expandedNodeIds, onArchiveItem, onCreateNode, onToggle, onSelectItem }: VaultTreeProps) {
+export function VaultTree({ tree, activeItemId, expandedNodeIds, onArchiveItem, onDeleteItem, onCreateNode, onToggle, onSelectItem }: VaultTreeProps) {
   if (tree.itemCount === 0 && tree.wings.length === 0) {
     return (
       <div className="vault-empty">
@@ -144,7 +157,7 @@ export function VaultTree({ tree, activeItemId, expandedNodeIds, onArchiveItem, 
   return (
     <nav className="vault-tree" aria-label="Vault memory">
       {tree.wings.map((wing) => (
-        <WingBranch key={wing.id} wing={wing} activeItemId={activeItemId} expandedNodeIds={expandedNodeIds} onArchiveItem={onArchiveItem} onCreateNode={onCreateNode} onToggle={onToggle} onSelectItem={onSelectItem} />
+        <WingBranch key={wing.id} wing={wing} activeItemId={activeItemId} expandedNodeIds={expandedNodeIds} onArchiveItem={onArchiveItem} onDeleteItem={onDeleteItem} onCreateNode={onCreateNode} onToggle={onToggle} onSelectItem={onSelectItem} />
       ))}
     </nav>
   );

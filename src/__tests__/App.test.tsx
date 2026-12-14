@@ -1,11 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { open } from "@tauri-apps/plugin-dialog";
+import { confirm as confirmDialog, open } from "@tauri-apps/plugin-dialog";
 
 const mockInvoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: any[]) => mockInvoke(...args) }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), confirm: vi.fn() }));
 
 // The close handler is captured so a test can fire a window close request.
 const windowMock = vi.hoisted(() => ({
@@ -64,6 +64,10 @@ function treeWithOneItem(id: string, title: string) {
 }
 
 describe("App Header and Panel Accessibility", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   beforeEach(() => {
     vi.resetAllMocks();
     windowMock.handlers.length = 0;
@@ -734,6 +738,75 @@ describe("App Header and Panel Accessibility", () => {
     // back and shows that item.
     await waitFor(() => expect(screen.getByLabelText("Editor")).toBeEnabled());
     expect(await screen.findByDisplayValue("Chapter 2")).toBeInTheDocument();
+  });
+
+  it("deletes an item after confirmation and moves the editor to the next one", async () => {
+    const user = userEvent.setup();
+    vi.mocked(confirmDialog).mockResolvedValue(true);
+    const remainingTree = treeWithOneItem("item-2", "Chapter 2");
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "db_delete_item") return remainingTree;
+      return defaultImpl(cmd, args);
+    });
+
+    await openDemoWithTwoItems(user);
+    await user.click(screen.getByLabelText("Delete Chapter 1"));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("db_delete_item", {
+        request: { projectPath: "/test/demo.grimoire", itemId: "item-1" },
+      });
+    });
+    expect(confirmDialog).toHaveBeenCalledWith(
+      expect.stringContaining("Chapter 1"),
+      expect.objectContaining({ kind: "warning" }),
+    );
+    expect(await screen.findByText("Item deleted")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Delete Chapter 1")).not.toBeInTheDocument();
+    expect(await screen.findByDisplayValue("Chapter 2")).toBeInTheDocument();
+  });
+
+  it("does not delete when the confirmation is cancelled", async () => {
+    const user = userEvent.setup();
+    vi.mocked(confirmDialog).mockResolvedValue(false);
+    await openDemoWithTwoItems(user);
+
+    await user.click(screen.getByLabelText("Delete Chapter 1"));
+
+    expect(confirmDialog).toHaveBeenCalledWith(
+      expect.stringContaining("Chapter 1"),
+      expect.objectContaining({ kind: "warning" }),
+    );
+    expect(mockInvoke).not.toHaveBeenCalledWith("db_delete_item", expect.anything());
+    expect(screen.getByLabelText("Delete Chapter 1")).toBeInTheDocument();
+  });
+
+  it("clears the editor when the last item is deleted", async () => {
+    const user = userEvent.setup();
+    vi.mocked(confirmDialog).mockResolvedValue(true);
+    const oneItemTree = treeWithOneItem("item-1", "Chapter 1");
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "db_get_vault_tree") return oneItemTree;
+      if (cmd === "db_delete_item") return { wings: [], itemCount: 0 };
+      return defaultImpl(cmd, args);
+    });
+
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+    for (const label of ["Main Wing", "Main Hall", "Main Room", "Main Drawer"]) {
+      await user.click(await screen.findByLabelText(`Expand ${label}`));
+    }
+    expect(await screen.findByDisplayValue("Chapter 1")).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText("Delete Chapter 1"));
+
+    // No stale text from the deleted row stays in the disabled editor.
+    expect(await screen.findByText("This project has no items yet")).toBeInTheDocument();
+    expect(screen.getByLabelText("Editor")).toBeDisabled();
+    expect(screen.getByLabelText("Editor")).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("");
   });
 
   it("does not archive an item whose queued write fails", async () => {

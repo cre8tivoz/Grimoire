@@ -145,16 +145,34 @@ pub fn db_archive_item(request: ItemArchiveRequest) -> CommandResult<VaultTreeRe
 
 #[tauri::command]
 pub fn db_delete_item(request: ItemDeleteRequest) -> CommandResult<VaultTreeResponse> {
-    let connection = open_project_database(&request.project_path)?;
-    clear_item_chunks(&connection, &request.item_id)?;
+    let mut connection = open_project_database(&request.project_path)?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("Could not start the item delete: {error}"))?;
+    clear_item_chunks(&transaction, &request.item_id)?;
 
-    connection
+    // A Story Plan scene can link to this item. Drop the link, so the plan does
+    // not point at an id that no longer exists. Keep this in the same
+    // transaction as the delete: a failure must not leave the item without its
+    // links.
+    transaction
+        .execute(
+            "UPDATE story_scenes SET linked_item_id = NULL, updated_at = ?1 WHERE linked_item_id = ?2",
+            params![timestamp(), request.item_id],
+        )
+        .map_err(|error| format!("Could not clear the item link from Story Plan scenes: {error}"))?;
+
+    let deleted = transaction
         .execute("DELETE FROM items WHERE id = ?1", params![request.item_id])
         .map_err(|error| format!("Could not delete Vault item: {error}"))?;
 
-    if connection.changes() == 0 {
+    if deleted == 0 {
         return Err("Could not find that Vault item to delete.".to_string());
     }
+
+    transaction
+        .commit()
+        .map_err(|error| format!("Could not save the item delete: {error}"))?;
 
     crate::db::read_vault_tree(&connection)
 }
@@ -294,4 +312,114 @@ pub fn db_create_vault_node(
         node_type,
         tree: crate::db::read_vault_tree(&connection)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create_node(
+        project_path: &str,
+        node_type: &str,
+        name: &str,
+        parent_id: Option<&str>,
+        item_type: Option<&str>,
+    ) -> String {
+        db_create_vault_node(CreateVaultNodeRequest {
+            project_path: project_path.to_string(),
+            node_type: node_type.to_string(),
+            parent_id: parent_id.map(str::to_string),
+            name: name.to_string(),
+            description: None,
+            item_type: item_type.map(str::to_string),
+        })
+        .unwrap()
+        .id
+    }
+
+    #[test]
+    fn db_delete_item_removes_the_item_and_its_chunks() {
+        let dir = std::env::temp_dir().join(format!(
+            "grimoire_vault_delete_test_{}.grimoire",
+            timestamp_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let metadata = crate::commands::load_or_create_metadata(&dir, "Delete Test").unwrap();
+        crate::commands::initialise_database(&metadata, false).unwrap();
+        let project_path = dir.to_string_lossy().to_string();
+
+        let wing = create_node(&project_path, "wing", "Wing", None, None);
+        let hall = create_node(&project_path, "hall", "Hall", Some(&wing), None);
+        let room = create_node(&project_path, "room", "Room", Some(&hall), None);
+        let drawer = create_node(&project_path, "drawer", "Drawer", Some(&room), None);
+        let item = create_node(&project_path, "item", "Draft", Some(&drawer), Some("note"));
+
+        {
+            let connection = open_project_database(&project_path).unwrap();
+            let now = timestamp();
+            connection
+                .execute(
+                    "INSERT INTO item_chunks (id, item_id, chunk_index, text, word_count, start_offset, end_offset, created_at, updated_at) VALUES ('chunk_1', ?1, 0, 'Some text', 2, 0, 9, ?2, ?2)",
+                    params![item, now],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO story_plans (id, project_name, logline, synopsis, status, created_at, updated_at) VALUES ('plan_1', 'Delete Test', NULL, NULL, 'draft', ?1, ?1)",
+                    params![now],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO story_scenes (id, plan_id, title, setting, summary, linked_item_id, sort_order, created_at, updated_at) VALUES ('scene_1', 'plan_1', 'Scene', NULL, NULL, ?1, 0, ?2, ?2)",
+                    params![item, now],
+                )
+                .unwrap();
+        }
+
+        let tree = db_delete_item(ItemDeleteRequest {
+            project_path: project_path.clone(),
+            item_id: item.clone(),
+        })
+        .unwrap();
+        assert_eq!(tree.item_count, 0);
+
+        let connection = open_project_database(&project_path).unwrap();
+        let items: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM items WHERE id = ?1",
+                params![item],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(items, 0);
+        let chunks: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM item_chunks WHERE item_id = ?1",
+                params![item],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(chunks, 0);
+        let linked: Option<String> = connection
+            .query_row(
+                "SELECT linked_item_id FROM story_scenes WHERE id = 'scene_1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            linked, None,
+            "a deleted item must not stay linked from a scene"
+        );
+
+        let err = db_delete_item(ItemDeleteRequest {
+            project_path,
+            item_id: item,
+        })
+        .unwrap_err();
+        assert!(err.contains("Could not find that Vault item to delete"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
