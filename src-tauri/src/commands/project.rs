@@ -691,6 +691,7 @@ fn build_staged_demo(
     // the file is still reachable in staging, then close it before the rename.
     let connection = rusqlite::Connection::open(staging_dir.join(super::DATABASE_FILE))
         .map_err(|error| format!("Could not open the staged demo database: {error}"))?;
+    super::configure_project_connection(&connection)?;
     super::schema::upsert_project_metadata(&connection, &metadata)?;
     drop(connection);
     Ok(metadata)
