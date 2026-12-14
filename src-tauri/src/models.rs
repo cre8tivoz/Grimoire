@@ -674,6 +674,17 @@ pub struct RestoreBackupResponse {
     pub safety_backup: Option<String>,
 }
 
+// ── Updates ──
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub release_url: String,
+    pub update_available: bool,
+}
+
 // Note: AI provider types (AiProviderKind, AiProviderSettings, etc.) are in ai/mod.rs
 // and imported at the top of main.rs. Do not duplicate them here.
 // The OllamaModel From<AiModelInfo> impl is also in ai/mod.rs to avoid circular deps.

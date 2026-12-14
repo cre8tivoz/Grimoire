@@ -15,6 +15,8 @@ vi.mock("lucide-react", () => ({
   HardDriveDownload: (props: any) => <span {...props} />,
   Loader2: (props: any) => <span {...props} />,
   RotateCcw: (props: any) => <span {...props} />,
+  RefreshCw: (props: any) => <span {...props} />,
+  ExternalLink: (props: any) => <span {...props} />,
 }));
 
 vi.mock("../app/backup", () => ({
@@ -23,6 +25,14 @@ vi.mock("../app/backup", () => ({
   listProjectBackups: vi.fn(() => new Promise(() => {})),
   createProjectBackup: vi.fn(),
   restoreProjectBackup: vi.fn(),
+}));
+
+vi.mock("../app/updates", () => ({
+  // The app version is a local invoke. Keep it pending so this test does not
+  // update state outside its act() block.
+  getAppVersion: vi.fn(() => new Promise(() => {})),
+  checkForUpdates: vi.fn(),
+  openReleasePage: vi.fn(),
 }));
 
 const defaults = {

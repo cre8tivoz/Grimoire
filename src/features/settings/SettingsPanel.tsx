@@ -4,6 +4,7 @@ import { Settings, X, Moon, SunMedium, Globe, Key, Trash2 } from "lucide-react";
 import type { AiProviderKind } from "../../app/ai";
 import { providerLabels } from "../../app/ai";
 import { ProjectBackups } from "./ProjectBackups";
+import { UpdateCheck } from "./UpdateCheck";
 
 interface SettingsPanelProps {
   isOpen: boolean;
@@ -204,6 +205,8 @@ export function SettingsPanel({
             </div>
           </div>
         )}
+
+        <UpdateCheck />
       </section>
     </div>
   );

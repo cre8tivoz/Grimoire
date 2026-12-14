@@ -6,13 +6,13 @@ authors = ["Witch Daddy Labs"]
 license = "MIT"
 repository = "https://github.com/witchdaddylabs/grimoire"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.92.0"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dependencies]
 fs2 = "0.4" # OS file locks for the project creation claim (#108)
