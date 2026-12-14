@@ -341,9 +341,7 @@ pub fn open_project_database(project_path: &str) -> CommandResult<ProjectDatabas
     // A restore replaces the database file. Report it at once, so the user gets
     // a clear message instead of a long wait.
     if crate::project_gate::restore_in_progress(&project_dir) {
-        return Err(
-            "The project is being restored from a backup. Try again when it finishes.".to_string(),
-        );
+        return Err(crate::project_gate::BUSY_RESTORE.to_string());
     }
     // The permit lives as long as this handle, so a write cannot span a restore
     // window. A restore that is about to start holds the command until it

@@ -391,9 +391,15 @@ fn open_or_create_demo(project_dir: &std::path::Path) -> CommandResult<ProjectMe
             // rebuild under a live reader.
             Err(error) if is_regular_file(&project_dir.join(DEMO_MARKER_FILE)) => {
                 let lower = error.to_lowercase();
-                if lower.contains("locked") || lower.contains("busy") {
+                // A restore holds the project gate. That is a temporary state,
+                // not damage: never rebuild and delete a folder that another
+                // operation is working on (#146 review).
+                if crate::project_gate::restore_in_progress(project_dir)
+                    || lower.contains("locked")
+                    || lower.contains("busy")
+                {
                     Err(format!(
-                        "{error} Close any other Grimoire window and try Load Demo again."
+                        "{error} Close any other Grimoire window, or wait for the restore to finish, then try Load Demo again."
                     ))
                 } else {
                     rebuild_demo(project_dir).map_err(|rebuild_error| {
