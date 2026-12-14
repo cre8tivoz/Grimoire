@@ -2,8 +2,6 @@ use super::*;
 use crate::helpers::{timestamp, timestamp_nanos};
 use rusqlite::backup::Backup;
 use rusqlite::OpenFlags;
-use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// Backups live inside the project folder, next to `grimoire.sqlite`.
@@ -18,49 +16,6 @@ const BACKUP_STEP_PAUSE: Duration = Duration::from_millis(5);
 
 fn backups_dir(project_dir: &Path) -> PathBuf {
     project_dir.join(BACKUP_DIR)
-}
-
-/// Projects this process is replacing now. A per-project guard keeps one
-/// restore from blocking commands in another project.
-fn restoring_projects() -> &'static Mutex<HashSet<PathBuf>> {
-    static RESTORING: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-    RESTORING.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-fn restore_key(project_dir: &Path) -> PathBuf {
-    project_dir
-        .canonicalize()
-        .unwrap_or_else(|_| project_dir.to_path_buf())
-}
-
-pub fn restore_in_progress(project_dir: &Path) -> bool {
-    let key = restore_key(project_dir);
-    restoring_projects()
-        .lock()
-        .map(|projects| projects.contains(&key))
-        .unwrap_or(false)
-}
-
-struct RestoreGuard {
-    key: PathBuf,
-}
-
-impl RestoreGuard {
-    fn begin(project_dir: &Path) -> Self {
-        let key = restore_key(project_dir);
-        if let Ok(mut projects) = restoring_projects().lock() {
-            projects.insert(key.clone());
-        }
-        Self { key }
-    }
-}
-
-impl Drop for RestoreGuard {
-    fn drop(&mut self) {
-        if let Ok(mut projects) = restoring_projects().lock() {
-            projects.remove(&self.key);
-        }
-    }
 }
 
 /// The backups folder must be a real folder inside the project. A link could
@@ -628,9 +583,11 @@ pub fn project_backup_restore(
         return Err("Project database path traversal detected.".to_string());
     }
     let live_path = PathBuf::from(&metadata.database_path);
-    // Other commands must not write this project while its database is being
-    // replaced. Drop the guard on every return path.
-    let _restore = RestoreGuard::begin(&project_dir);
+    // The gate stays closed for the whole window: staging, the safety copy, the
+    // replacement and the preparation of the restored database. It also waits
+    // for a write that is running now. The permit drops on every return path,
+    // so a failed restore never keeps the project (#146).
+    let _restore = crate::project_gate::restore(&project_dir)?;
     let staged_path = stage_restored_database(&backup_path, &project_dir)?;
     let safety = if database_file_is_readable(&live_path) {
         let mut live = match Connection::open(&live_path) {
@@ -761,6 +718,50 @@ mod tests {
         let _ = fs::remove_dir_all(&project_dir);
     }
 
+    /// Issue #146: a command that writes holds the project gate until it
+    /// closes. The restore must report a busy project instead of replacing the
+    /// file under that write.
+    #[test]
+    fn a_restore_does_not_replace_the_file_under_a_write() {
+        let (project_dir, _) = test_project();
+        let project_path = project_dir.to_string_lossy().to_string();
+
+        let write = super::open_project_database(&project_path).unwrap();
+        insert_wing(&write, "wing_open", "Open Write");
+        let backup = create_backup_from_connection(&write, &project_dir, "manual").unwrap();
+
+        let error =
+            project_backup_restore(project_path.clone(), backup.file_name.clone()).unwrap_err();
+        assert!(error.contains("busy"), "{error}");
+        assert!(
+            !crate::project_gate::restore_in_progress(&project_dir),
+            "a refused restore must release the gate"
+        );
+
+        // The write still holds the live database, and the file is unchanged.
+        assert_eq!(wing_names(&write), vec!["Open Write"]);
+        drop(write);
+
+        // With the write closed, the same restore gets the gate and runs.
+        project_backup_restore(project_path.clone(), backup.file_name).unwrap();
+        let restored = super::open_project_database(&project_path).unwrap();
+        assert_eq!(wing_names(&restored), vec!["Open Write"]);
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
+    #[test]
+    fn a_refused_restore_releases_the_project() {
+        let (project_dir, _) = test_project();
+        let project_path = project_dir.to_string_lossy().to_string();
+
+        let error = project_backup_restore(project_path.clone(), "../grimoire.sqlite".to_string())
+            .unwrap_err();
+        assert!(error.contains("Invalid backup file name"));
+        assert!(!crate::project_gate::restore_in_progress(&project_dir));
+        assert!(super::open_project_database(&project_path).is_ok());
+        let _ = fs::remove_dir_all(&project_dir);
+    }
+
     #[test]
     fn restore_keeps_the_selected_backup_when_the_folder_is_full() {
         let (project_dir, _) = test_project();
@@ -777,6 +778,10 @@ mod tests {
             backup_file_names(&backups_dir(&project_dir)).unwrap().len(),
             MAX_BACKUPS
         );
+
+        // A real command closes its connection before it returns. The gate
+        // waits for an open handle, so close this one first (#146).
+        drop(connection);
 
         let response =
             project_backup_restore(project_path.clone(), selected.file_name.clone()).unwrap();

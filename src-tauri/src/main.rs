@@ -8,6 +8,7 @@ mod external_vault;
 mod helpers;
 mod llm;
 mod models;
+mod project_gate;
 mod settings;
 mod storyplan_context;
 
