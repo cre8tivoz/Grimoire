@@ -25,4 +25,5 @@ serde_yaml = "0.9"
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
 libc = "0.2"

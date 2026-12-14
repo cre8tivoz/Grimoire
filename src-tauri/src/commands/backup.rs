@@ -317,6 +317,7 @@ fn create_backup_from_connection_inner(
     let write = (|| -> CommandResult<()> {
         let mut destination = Connection::open(&temp_path)
             .map_err(|error| format!("Could not create the backup file: {error}"))?;
+        super::configure_project_connection(&destination)?;
         {
             let backup = Backup::new(source, &mut destination)
                 .map_err(|error| format!("Could not start the backup: {error}"))?;
@@ -465,11 +466,13 @@ fn stage_restored_database(backup_path: &Path, project_dir: &Path) -> CommandRes
     let prepare = (|| -> CommandResult<()> {
         let mut destination = Connection::open(&staged_path)
             .map_err(|error| format!("Could not create the restored database: {error}"))?;
+        super::configure_project_connection(&destination)?;
         restore_database_into(backup_path, &mut destination)?;
         drop(destination);
         verify_database_file(&staged_path)?;
         let mut staged = Connection::open(&staged_path)
             .map_err(|error| format!("Could not prepare the restored database: {error}"))?;
+        super::configure_project_connection(&staged)?;
         super::schema::run_migrations(&mut staged)?;
         // Provider settings live in the database, but the API key lives in the
         // OS keychain. An old endpoint must not pair with the current key.
@@ -769,6 +772,10 @@ pub fn project_backup_restore(
                 return Err(format!("Could not open the project database: {error}"));
             }
         };
+        if let Err(error) = super::configure_project_connection(&live) {
+            let _ = fs::remove_file(&staged_path);
+            return Err(error);
+        }
         // The safety copy is the way back if the restore fails halfway. Keep
         // the selected source out of the retention cleanup during this copy.
         let safety = match create_backup_from_connection_inner(
