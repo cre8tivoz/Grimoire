@@ -541,6 +541,63 @@ describe("StoryPlanPanel accessibility", () => {
     ));
   });
 
+  it("does not delete a scene when a backup restore starts while the dialog is open", async () => {
+    const user = userEvent.setup();
+    const plan: storyplanApp.StoryPlanDetail = {
+      id: "plan_1",
+      projectName: "Test Project",
+      logline: "Test logline",
+      synopsis: "Test synopsis",
+      status: "draft",
+      createdAt: "",
+      updatedAt: "",
+      scenes: [{
+        id: "scene_1",
+        planId: "plan_1",
+        title: "The Meeting",
+        setting: "Cafe",
+        summary: "Two characters talk",
+        sortOrder: 0,
+        createdAt: "",
+        updatedAt: "",
+        linkedItemId: null,
+        beats: [],
+      }],
+    };
+    let resolveConfirm: (value: boolean) => void = () => {};
+    vi.mocked(confirmDialog).mockReturnValue(
+      new Promise<boolean>((resolve) => { resolveConfirm = resolve; }),
+    );
+    vi.mocked(storyplanApp.listStoryPlans).mockResolvedValue({ plans: [plan] });
+    vi.mocked(storyplanApp.getStoryPlan).mockResolvedValue(plan);
+    let generation = 0;
+    const getRestoreState = vi.fn(() => ({ generation, restoring: false }));
+
+    render(
+      <StoryPlanPanel
+        projectPath="/test/project.grimoire"
+        vaultItems={[]}
+        showToast={noop}
+        onOpenLinkedItem={noop}
+        providers={["ollama"]}
+        activeProvider="ollama"
+        providerSettings={null}
+        providerModels={null}
+        onProviderChange={noop}
+        onRefreshModels={noop}
+        getRestoreState={getRestoreState}
+      />
+    );
+
+    await user.click(await screen.findByLabelText('Delete scene "The Meeting"'));
+    expect(confirmDialog).toHaveBeenCalled();
+    // A backup restore replaced the workspace while the dialog waited.
+    generation = 1;
+    await act(async () => { resolveConfirm(true); });
+    await waitFor(() => expect(getRestoreState.mock.calls.length).toBeGreaterThan(1));
+    expect(storyplanApp.deleteStoryScene).not.toHaveBeenCalled();
+  });
+
   it("drops a stale plan list when the project changes mid-request", async () => {
     const user = userEvent.setup();
     const created: storyplanApp.StoryPlanDetail = {

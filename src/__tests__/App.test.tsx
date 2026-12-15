@@ -1024,6 +1024,43 @@ describe("App Header and Panel Accessibility", () => {
     expect(screen.getByLabelText("Delete Chapter 2")).toBeInTheDocument();
   });
 
+  it("reloads the editor after a failed restore that installed the backup", async () => {
+    const user = userEvent.setup();
+    let restored = false;
+    const backups = [{
+      fileName: "grimoire-1700000000-manual.sqlite",
+      createdAt: "1700000000",
+      sizeBytes: 2048,
+      kind: "manual",
+    }];
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_backups_list") return backups;
+      if (cmd === "project_backup_restore") {
+        restored = true;
+        throw new Error("The backup was restored, but the project could not be prepared.");
+      }
+      if (cmd === "db_get_item" && restored) {
+        const base = (await defaultImpl(cmd, args)) as Record<string, unknown>;
+        return { ...base, content: "Restored body", plainText: "Restored body" };
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    await openDemoWithTwoItems(user);
+    await user.click(screen.getByLabelText("Settings"));
+    await user.click(await screen.findByRole("button", { name: /Restore backup from/ }));
+    const warning = await screen.findByText(/Restoring replaces the current project data/);
+    const confirmingRow = warning.closest("li");
+    expect(confirmingRow).not.toBeNull();
+    await user.click(
+      within(confirmingRow as HTMLElement).getByRole("button", { name: /Restore backup from/ }),
+    );
+
+    expect(await screen.findByText("The backup was restored, but the project could not be prepared.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("Editor")).toHaveValue("Restored body"));
+  });
+
   it("does not archive an item whose queued write fails", async () => {
     const user = userEvent.setup();
     const editor = await openDemoWithTwoItems(user);

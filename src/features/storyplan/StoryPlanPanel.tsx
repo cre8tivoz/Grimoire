@@ -41,6 +41,9 @@ interface SceneDraft {
   linkedItemId: string;
 }
 
+type RestoreState = { generation: number; restoring: boolean };
+const NO_RESTORE: RestoreState = { generation: 0, restoring: false };
+
 interface StoryPlanPanelProps {
   projectPath: string;
   vaultItems: VaultItemNode[];
@@ -52,6 +55,8 @@ interface StoryPlanPanelProps {
   providerModels: AiProviderModelsResponse | null;
   onProviderChange: (provider: AiProviderKind) => void;
   onRefreshModels: () => void;
+  /** Current backup restore state; a delete must not cross a restore. */
+  getRestoreState?: () => RestoreState;
 }
 
 function charactersTextOf(beat: StoryBeat): string {
@@ -86,6 +91,7 @@ export function StoryPlanPanel({
   providerModels,
   onProviderChange,
   onRefreshModels,
+  getRestoreState = () => NO_RESTORE,
 }: StoryPlanPanelProps) {
   const [plans, setPlans] = useState<StoryPlan[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState("");
@@ -113,6 +119,18 @@ export function StoryPlanPanel({
   /** Project path, read after an async prompt to catch a project switch. */
   const projectPathRef = useRef(projectPath);
   useEffect(() => { projectPathRef.current = projectPath; }, [projectPath]);
+  /** False after the panel unmounts, so a late dialog answer cannot delete. */
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  /** True when the panel is gone or a backup restore changed the workspace. */
+  const restoreChanged = useCallback((startState: RestoreState) => {
+    if (!mountedRef.current) return true;
+    const current = getRestoreState();
+    return current.restoring || current.generation !== startState.generation;
+  }, [getRestoreState]);
   /** Project + plan already copied into the form, so refreshes keep the draft. */
   const syncedPlanKeyRef = useRef("");
   /** Fields the writer changed. Untouched fields follow the stored plan. */
@@ -314,11 +332,20 @@ export function StoryPlanPanel({
     if (!detail || busy) return;
     const targetProjectPath = projectPath;
     const targetPlanId = detail.id;
+    const restoreState = getRestoreState();
+    if (restoreState.restoring) {
+      showToast("A backup restore is running. Nothing was deleted.");
+      return;
+    }
     const confirmed = await confirmDialog(
       `Delete the story plan "${detail.projectName}"? Its scenes and beats go with it.`,
       { title: "Delete story plan", kind: "warning" },
     );
     if (!confirmed) return;
+    if (restoreChanged(restoreState)) {
+      if (mountedRef.current) showToast("A backup restore changed the workspace. Nothing was deleted.");
+      return;
+    }
     if (projectPathRef.current !== targetProjectPath || selectedPlanIdRef.current !== targetPlanId) {
       showToast("Project or plan changed. Nothing was deleted.");
       return;
@@ -335,7 +362,7 @@ export function StoryPlanPanel({
     } finally {
       setBusy(false);
     }
-  }, [busy, detail, projectPath, showToast]);
+  }, [busy, detail, getRestoreState, projectPath, restoreChanged, showToast]);
 
   const handleSavePlan = useCallback(async () => {
     if (!detail || !planDraft.name.trim()) { showToast("The story plan needs a name."); return; }
@@ -357,11 +384,14 @@ export function StoryPlanPanel({
     });
     if (conflicts.length > 0) {
       // Another writer (for example an accepted candidate) changed this text.
+      const restoreState = getRestoreState();
+      if (restoreState.restoring) return;
       const keepDraft = await confirmDialog(
         "This plan changed since you started editing. Keep your draft and replace the stored text? Choose Cancel to use the stored text.",
         { title: "Plan changed", kind: "warning" },
       );
-      // A project or plan switch during the dialog makes this save stale.
+      // A project, plan or backup restore change makes this save stale.
+      if (restoreChanged(restoreState)) return;
       if (
         projectPathRef.current !== saveProjectPath
         || selectedPlanIdRef.current !== savePlanId
@@ -385,7 +415,7 @@ export function StoryPlanPanel({
       synopsis: nextDraft.synopsis,
       status: nextDraft.status,
     }), "The plan remembers.", () => editSessionRef.current === saveSession);
-    if (!saved) return;
+    if (!saved || !mountedRef.current) return;
     // Only the edit session that issued the save may rebase its baselines.
     if (
       projectPathRef.current !== saveProjectPath
@@ -402,7 +432,7 @@ export function StoryPlanPanel({
     for (const field of PLAN_FIELDS) {
       if (dirtyPlanFieldsRef.current.has(field)) dirtyPlanBaselinesRef.current[field] = savedValues[field];
     }
-  }, [detail, planDraft, projectPath, run, showToast]);
+  }, [detail, getRestoreState, planDraft, projectPath, restoreChanged, run, showToast]);
 
   const handleCreateScene = useCallback(async () => {
     if (!detail || busy) return; // busy guard (Codex catch: this path bypasses run())
@@ -441,18 +471,27 @@ export function StoryPlanPanel({
 
   const handleDeleteScene = useCallback(async (sceneId: string, title: string) => {
     const targetProjectPath = projectPath;
+    const restoreState = getRestoreState();
+    if (restoreState.restoring) {
+      showToast("A backup restore is running. Nothing was deleted.");
+      return;
+    }
     const confirmed = await confirmDialog(
       `Delete scene "${title}" and its beats?`,
       { title: "Delete scene", kind: "warning" },
     );
     if (!confirmed) return;
+    if (restoreChanged(restoreState)) {
+      if (mountedRef.current) showToast("A backup restore changed the workspace. Nothing was deleted.");
+      return;
+    }
     if (projectPathRef.current !== targetProjectPath) {
       showToast("Project changed. Nothing was deleted.");
       return;
     }
     if (editingSceneId === sceneId) setEditingSceneId("");
     void run(() => deleteStoryScene(targetProjectPath, sceneId), "Scene deleted.");
-  }, [editingSceneId, projectPath, run, showToast]);
+  }, [editingSceneId, getRestoreState, projectPath, restoreChanged, run, showToast]);
 
   const handleSaveScene = useCallback((sceneId: string) => {
     if (!sceneDraft.title.trim()) { showToast("A scene needs a title."); return; }
@@ -501,15 +540,24 @@ export function StoryPlanPanel({
 
   const handleDeleteBeat = useCallback(async (beatId: string) => {
     const targetProjectPath = projectPath;
+    const restoreState = getRestoreState();
+    if (restoreState.restoring) {
+      showToast("A backup restore is running. Nothing was deleted.");
+      return;
+    }
     const confirmed = await confirmDialog("Delete this beat?", { title: "Delete beat", kind: "warning" });
     if (!confirmed) return;
+    if (restoreChanged(restoreState)) {
+      if (mountedRef.current) showToast("A backup restore changed the workspace. Nothing was deleted.");
+      return;
+    }
     if (projectPathRef.current !== targetProjectPath) {
       showToast("Project changed. Nothing was deleted.");
       return;
     }
     if (editingBeatId === beatId) setEditingBeatId("");
     void run(() => deleteStoryBeat(targetProjectPath, beatId), "Beat deleted.");
-  }, [editingBeatId, projectPath, run, showToast]);
+  }, [editingBeatId, getRestoreState, projectPath, restoreChanged, run, showToast]);
 
   const handleSaveBeat = useCallback((beatId: string) => {
     if (!beatDraft.content.trim()) { showToast("A beat cannot be empty."); return; }

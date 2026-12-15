@@ -467,6 +467,12 @@ export function App() {
     restoreInProgressRef.current = true;
   }, []);
 
+  /** Snapshot for panels that must not run a delete after a restore starts. */
+  const getRestoreState = useCallback(() => ({
+    generation: dataGenerationRef.current,
+    restoring: restoreInProgressRef.current,
+  }), []);
+
   /** Flush the last edits, then drop their queued state: a restore replaces them. */
   const prepareForRestore = useCallback(async () => {
     // The restore replaces the database behind the open workspace. Claim the
@@ -510,9 +516,16 @@ export function App() {
   const reloadTreeOrClear = useCallback(async () => {
     const currentProject = project;
     if (!currentProject || activeProjectPathRef.current !== currentProject.projectPath) return;
+    // The restore may have installed the backup even though it returned an
+    // error. Make the editor and Story Plan read the database again, even when
+    // the same item id is still selected.
+    loadedKeyRef.current = "";
+    setDataReloadToken((token) => token + 1);
     try {
       await refreshTree();
     } catch (error) {
+      // A project switch during the read owns the screen now. Keep its view.
+      if (activeProjectPathRef.current !== currentProject.projectPath) return;
       console.error("[Grimoire] Vault refresh after restore failed:", error);
       clearWorkspaceView();
       showToast(`The Vault could not reload: ${describeError(error)}`);
@@ -1473,6 +1486,7 @@ export function App() {
                     vaultItems={vaultFlatItems}
                     showToast={showToast}
                     onOpenLinkedItem={(itemId) => { selectItem(itemId); setLeftTab("vault"); }}
+                    getRestoreState={getRestoreState}
                     providers={coWriter.providers}
                     activeProvider={coWriter.activeProvider}
                     providerSettings={coWriter.activeProviderSettings}
