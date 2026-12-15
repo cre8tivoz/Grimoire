@@ -6,8 +6,8 @@ use std::time::Duration;
 use tauri_plugin_opener::OpenerExt;
 
 /// The only release source this build checks. It lists releases instead of
-/// asking for `latest`, because every Grimoire release is a prerelease until
-/// 1.0 and GitHub leaves prereleases out of `latest`. The check runs only when
+/// asking for `latest`, because Grimoire releases use prerelease tags and
+/// GitHub leaves prereleases out of `latest`. The check runs only when
 /// the writer presses the button; there is no polling.
 const RELEASES_URL: &str = "https://api.github.com/repos/cre8tivoz/Grimoire/releases?per_page=30";
 const RELEASE_PAGE_PREFIX: &str = "https://github.com/cre8tivoz/Grimoire/releases/";

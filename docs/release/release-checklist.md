@@ -10,7 +10,7 @@ Use this checklist for each GitHub release.
 - [ ] `npm run verify` passes.
 - [ ] `npm run package:mac` creates a DMG.
 - [ ] `hdiutil verify <dmg>` passes.
-- [ ] `docs/qa/release-qa.md` has current evidence.
+- [ ] `docs/qa/current-release-qa.md` has current evidence.
 - [ ] README install instructions match the release artifact.
 - [ ] Release notes carry the unsigned warning below, word for word.
 - [ ] Known limitations are listed honestly.
@@ -28,9 +28,9 @@ The `spctl` result for the artifact is `rejected` / `source=no usable signature`
 
 ## Tag And Release
 
-Grimoire stays on the pre-release channel until 1.0. A tag with a dash
-(`v0.4.0-beta.1`) publishes as a prerelease; a plain tag (`v1.0.0`) publishes as
-the latest release. Use a dash tag for now.
+Grimoire uses the pre-release channel. A tag with a dash (`v0.4.0-beta.1`)
+publishes as a prerelease; a plain tag (`v0.4.0`) publishes as the latest
+release. Use a dash tag for now.
 
 ```bash
 git tag v0.4.0-beta.1
