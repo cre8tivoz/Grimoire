@@ -896,6 +896,70 @@ describe("App Header and Panel Accessibility", () => {
     expect(await screen.findByText("Project restored from backup.")).toBeInTheDocument();
   });
 
+  it("reloads the Vault when a failed restore drops an in-flight delete result", async () => {
+    const user = userEvent.setup();
+    vi.mocked(confirmDialog).mockResolvedValue(true);
+    let releaseDelete: () => void = () => {};
+    const deleteGate = new Promise<void>((resolve) => { releaseDelete = resolve; });
+    let failRestore: () => void = () => {};
+    const restoreGate = new Promise<void>((resolve) => { failRestore = resolve; });
+    let deleted = false;
+    const backups = [{
+      fileName: "grimoire-1700000000-manual.sqlite",
+      createdAt: "1700000000",
+      sizeBytes: 2048,
+      kind: "manual",
+    }];
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_backups_list") return backups;
+      if (cmd === "project_backup_restore") {
+        await restoreGate;
+        throw new Error("The backup is damaged.");
+      }
+      if (cmd === "db_delete_item") {
+        await deleteGate;
+        deleted = true;
+        return treeWithOneItem("item-2", "Chapter 2");
+      }
+      if (cmd === "db_get_vault_tree" && deleted) {
+        return treeWithOneItem("item-2", "Chapter 2");
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    await openDemoWithTwoItems(user);
+    await user.click(screen.getByLabelText("Delete Chapter 1"));
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("db_delete_item", expect.anything()),
+    );
+
+    // Start a restore while the delete is still running, then let it fail.
+    await user.click(screen.getByLabelText("Settings"));
+    await user.click(await screen.findByRole("button", { name: /Restore backup from/ }));
+    const warning = await screen.findByText(/Restoring replaces the current project data/);
+    const confirmingRow = warning.closest("li");
+    expect(confirmingRow).not.toBeNull();
+    await user.click(
+      within(confirmingRow as HTMLElement).getByRole("button", { name: /Restore backup from/ }),
+    );
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("project_backup_restore", expect.anything()),
+    );
+
+    // The delete finishes during the restore. Its old tree is dropped; the
+    // restore failure must reload the tree so the deleted item does not stay.
+    await act(async () => { releaseDelete(); });
+    expect(await screen.findByText("A backup restore interrupted the delete. The Vault will refresh.")).toBeInTheDocument();
+
+    await act(async () => { failRestore(); });
+    expect(await screen.findByText("The backup is damaged.")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Delete Chapter 1")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByLabelText("Delete Chapter 2")).toBeInTheDocument();
+  });
+
   it("does not archive an item whose queued write fails", async () => {
     const user = userEvent.setup();
     const editor = await openDemoWithTwoItems(user);

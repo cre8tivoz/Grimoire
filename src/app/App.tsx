@@ -42,6 +42,8 @@ type PendingSave = { itemId: string; projectPath: string; title: string; content
 const AUTOSAVE_DELAY_MS = 850;
 /** Shown when a Vault delete stops because a backup restore replaced the database. */
 const RESTORE_REPLACED_MESSAGE = "A backup restore changed the database. The item was not deleted.";
+/** Shown when a Vault delete was already running while a backup restore replaced the database. */
+const RESTORE_INTERRUPTED_DELETE_MESSAGE = "A backup restore interrupted the delete. The Vault will refresh.";
 
 /** One key per item, so edits for two items can wait at the same time. */
 function pendingSaveKey(itemId: string, projectPath: string) {
@@ -185,6 +187,8 @@ export function App() {
   const dataGenerationRef = useRef(0);
   /** True from the start of a restore until the restored project reloads or the restore fails. */
   const restoreInProgressRef = useRef(false);
+  /** Set when a delete result is dropped during a restore, so a failed restore reloads the tree. */
+  const restoreNeedsTreeRefreshRef = useRef(false);
   useEffect(() => { activeProjectPathRef.current = project?.projectPath ?? ""; }, [project]);
   useEffect(() => { activeItemIdRef.current = activeItemId; }, [activeItemId]);
 
@@ -218,15 +222,31 @@ export function App() {
   // Refresh tree
   const refreshTree = useCallback(async (selectItemId?: string) => {
     if (!project) return;
-    const tree = await loadVaultTree(project.projectPath);
+    const projectPath = project.projectPath;
+    const tree = await loadVaultTree(projectPath);
+    // A slow read must not put an old project's tree into a new workspace.
+    if (activeProjectPathRef.current !== projectPath) return;
     setVaultTree(tree);
     if (selectItemId) {
       setActiveItemId(selectItemId);
-    } else if (!flattenVaultItems(tree).some((i) => i.id === activeItemId)) {
+    } else if (!flattenVaultItems(tree).some((i) => i.id === activeItemIdRef.current)) {
       const first = flattenVaultItems(tree)[0];
       if (first) setActiveItemId(first.id);
+      else {
+        // No items are left, so keep no text from the item that is gone.
+        setActiveItemId("");
+        editorItemIdRef.current = "";
+        loadedKeyRef.current = "";
+        editorValuesRef.current = { title: "", content: "" };
+        lastSavedRef.current = { itemId: "", title: "", content: "" };
+        setLoadedItemId("");
+        setEditorTitle("");
+        setEditorContent("");
+        setSaveState("idle");
+        setSaveError(null);
+      }
     }
-  }, [project, activeItemId]);
+  }, [project]);
 
   // ── Saving ──
   // Autosave waits, so a switch or a close can arrive while an edit is still
@@ -520,13 +540,23 @@ export function App() {
       }
     } finally {
       restoreInProgressRef.current = false;
+      restoreNeedsTreeRefreshRef.current = false;
     }
   }, [clearWorkspaceView, loadProjectIntoWorkspace, project, showToast]);
 
   /** A restore that failed left the database in place: let Vault actions run again. */
   const handleRestoreFailed = useCallback(() => {
     restoreInProgressRef.current = false;
-  }, []);
+    if (!restoreNeedsTreeRefreshRef.current) return;
+    restoreNeedsTreeRefreshRef.current = false;
+    const failedProject = project;
+    if (!failedProject || activeProjectPathRef.current !== failedProject.projectPath) return;
+    // A delete result was dropped while the restore ran. The database was not
+    // replaced after all, so reload the tree to show what really happened.
+    void refreshTree().catch((error) => {
+      console.warn("[Grimoire] Vault refresh after failed restore failed:", error);
+    });
+  }, [project, refreshTree]);
 
   // Boot
   useEffect(() => {
@@ -1032,7 +1062,18 @@ export function App() {
       // A backup restore can replace the database while the delete is running.
       // The old tree must not replace the restored one.
       if (restoreReplacedDatabase()) {
-        showToast(RESTORE_REPLACED_MESSAGE);
+        if (restoreInProgressRef.current) {
+          // The restore's reload or failure handler will refresh the tree.
+          restoreNeedsTreeRefreshRef.current = true;
+        } else {
+          // The restore ended. Reload now: the delete may have finished on the
+          // unchanged database after a failed restore, or the restored tree
+          // may already be the right one.
+          void refreshTree().catch((error) => {
+            console.warn("[Grimoire] Vault refresh after interrupted delete failed:", error);
+          });
+        }
+        showToast(RESTORE_INTERRUPTED_DELETE_MESSAGE);
         return;
       }
       setVaultTree(tree);
@@ -1057,7 +1098,7 @@ export function App() {
       showToast("Item deleted");
     } catch (err) { showToast(describeError(err)); }
     finally { markItemBusy(itemId, false); }
-  }, [project, tauriState, vaultFlatItems, showToast, selectItem, flushAutosave]);
+  }, [project, tauriState, vaultFlatItems, showToast, selectItem, flushAutosave, refreshTree]);
 
   // Create node (for VaultTree — accepts parentId)
   const handleCreateVaultNode = useCallback(async (nodeType: "wing" | "hall" | "room" | "drawer" | "item", parentId?: string) => {
