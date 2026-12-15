@@ -1,5 +1,6 @@
 // src/features/storyplan/CandidateReview.tsx
 // Candidate review UI — Fabula-style convergent iteration (Sprint 4).
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check, Copy, History, ShieldAlert, ShieldCheck, ShieldOff, X,
@@ -106,8 +107,9 @@ export function CandidateReview({
       await resolveStoryCandidate(projectPath, candidate.id, "accepted");
       showToast("Candidate accepted — plan updated.");
       if (linkedItemId) {
-        const send = window.confirm(
+        const send = await confirmDialog(
           "Send the accepted text to the Canvas (the linked Vault item)?",
+          { title: "Send to Canvas", kind: "info" },
         );
         if (send) onSelectItem(linkedItemId);
       }

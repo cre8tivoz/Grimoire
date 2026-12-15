@@ -14,6 +14,8 @@ type ProjectBackupsProps = {
   onBeforeRestore: () => Promise<void>;
   /** Reload the project after a successful restore. */
   onRestored: () => void | Promise<void>;
+  /** Called when the restore fails before the reload. */
+  onRestoreFailed?: () => void;
 };
 
 function kindLabel(kind: string) {
@@ -45,6 +47,7 @@ export function ProjectBackups({
   projectPath,
   onBeforeRestore,
   onRestored,
+  onRestoreFailed,
 }: ProjectBackupsProps) {
   const [backups, setBackups] = useState<ProjectBackup[]>([]);
   const [loading, setLoading] = useState(true);
@@ -93,6 +96,7 @@ export function ProjectBackups({
       setConfirmFile(null);
       await onRestored();
     } catch (err) {
+      onRestoreFailed?.();
       setError(describeError(err));
     } finally {
       setBusy(null);

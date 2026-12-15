@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { CandidateReview } from "../features/storyplan/CandidateReview";
 import * as storyplanApp from "../app/storyplan";
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn() }));
 
 vi.mock("../app/storyplan", () => ({
   listStoryCandidates: vi.fn(),
@@ -74,6 +77,36 @@ describe("CandidateReview", () => {
     );
     await user.click(screen.getByText("Review Candidates"));
     expect(await screen.findByText("Sample candidate text")).toBeInTheDocument();
+  });
+
+  it("asks the dialog plugin before sending accepted text to the Canvas", async () => {
+    const user = userEvent.setup();
+    const onSelectItem = vi.fn();
+    vi.mocked(confirmDialog).mockResolvedValue(true);
+    vi.mocked(storyplanApp.resolveStoryCandidate).mockResolvedValue(undefined as never);
+
+    render(
+      <CandidateReview
+        projectPath="/test"
+        targetKind="scene"
+        targetId="sc-1"
+        linkedItemId="item-1"
+        showToast={vi.fn()}
+        onSelectItem={onSelectItem}
+        refreshKey={0}
+      />,
+    );
+
+    await user.click(screen.getByText("Review Candidates"));
+    await user.click(
+      await screen.findByRole("button", { name: "Accept & Send to Canvas for candidate #1" }),
+    );
+
+    await waitFor(() => expect(confirmDialog).toHaveBeenCalledWith(
+      "Send the accepted text to the Canvas (the linked Vault item)?",
+      expect.objectContaining({ title: "Send to Canvas" }),
+    ));
+    expect(onSelectItem).toHaveBeenCalledWith("item-1");
   });
 
   it("shows check icon on copy button when copy is clicked", async () => {
