@@ -8,7 +8,9 @@ import { demoProjectDir } from "./e2e/paths.ts";
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
 const binaryName = process.platform === "win32" ? "grimoire.exe" : "grimoire";
 const appBinaryPath = path.join(rootDir, "src-tauri", "target", "debug", binaryName);
-const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
+// Run the local Tauri CLI with Node directly so Windows does not need a shell
+// to launch an npm.cmd shim.
+const tauriCliPath = path.join(rootDir, "node_modules", "@tauri-apps", "cli", "tauri.js");
 
 let testHome: string | null = null;
 
@@ -59,11 +61,9 @@ export const config = {
     // Build the app with the embedded WebDriver server (#157). The plugin is
     // behind the e2e Cargo feature, so a release build never includes it.
     const build = spawnSync(
-      npmCommand,
+      process.execPath,
       [
-        "run",
-        "tauri",
-        "--",
+        tauriCliPath,
         "build",
         "--debug",
         "--no-bundle",
