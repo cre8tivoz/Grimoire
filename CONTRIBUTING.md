@@ -35,6 +35,17 @@ npm run build    # frontend type-check + build
 cargo check      # Rust backend
 ```
 
+Run the built-app Load Demo test on a desktop session:
+
+```bash
+npm run test:e2e
+```
+
+This builds a debug app with the `e2e` Cargo feature and the embedded
+WebDriver server, then drives the real app with WebdriverIO (#157). The test
+uses a temporary app-data folder and does not touch your real projects. The
+`e2e` feature is test-only and must stay out of release builds.
+
 ## Development Notes
 
 - Keep Grimoire local-first by default. No telemetry, no analytics.
