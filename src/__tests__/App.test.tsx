@@ -1061,6 +1061,51 @@ describe("App Header and Panel Accessibility", () => {
     await waitFor(() => expect(screen.getByLabelText("Editor")).toHaveValue("Restored body"));
   });
 
+  it("does not treat fallback text as an edit when a failed restore detail read fails", async () => {
+    const user = userEvent.setup();
+    let restoreFailed = false;
+    const backups = [{
+      fileName: "grimoire-1700000000-manual.sqlite",
+      createdAt: "1700000000",
+      sizeBytes: 2048,
+      kind: "manual",
+    }];
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_backups_list") return backups;
+      if (cmd === "project_backup_restore") {
+        restoreFailed = true;
+        throw new Error("The backup is damaged.");
+      }
+      if (cmd === "db_get_item" && restoreFailed) {
+        const itemId = (args as { itemId?: string } | undefined)?.itemId;
+        if (itemId === "item-1") throw new Error("vault item is unreadable");
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    await openDemoWithTwoItems(user);
+    await user.click(screen.getByLabelText("Settings"));
+    await user.click(await screen.findByRole("button", { name: /Restore backup from/ }));
+    const warning = await screen.findByText(/Restoring replaces the current project data/);
+    const confirmingRow = warning.closest("li");
+    expect(confirmingRow).not.toBeNull();
+    await user.click(
+      within(confirmingRow as HTMLElement).getByRole("button", { name: /Restore backup from/ }),
+    );
+
+    expect(await screen.findByText("The backup is damaged.")).toBeInTheDocument();
+    // The forced reread of item-1 failed, so the editor shows the tree fallback.
+    expect(await screen.findByText("Could not load item.")).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith("db_update_item", expect.anything());
+
+    // Leaving the item flushes autosave. The fallback text must not be written.
+    await user.click(screen.getByLabelText("Close settings"));
+    await user.click(screen.getByTitle("Chapter 2"));
+    await waitFor(() => expect(screen.getByLabelText("Editor")).toHaveValue("Second body"));
+    expect(mockInvoke).not.toHaveBeenCalledWith("db_update_item", expect.anything());
+  });
+
   it("does not archive an item whose queued write fails", async () => {
     const user = userEvent.setup();
     const editor = await openDemoWithTwoItems(user);

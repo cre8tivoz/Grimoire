@@ -714,6 +714,10 @@ export function App() {
         setEditorContent(fb.content ?? "");
         setSaveState("failed");
         setSaveError("Could not load item.");
+        // Fallback text is display-only until the writer edits it or a later
+        // load succeeds. Without this baseline, a failed restore reread could
+        // queue that text and overwrite the stored item on switch or close.
+        lastSavedRef.current = { itemId: fb.id, title: fb.title ?? "", content: fb.content ?? "" };
       }
     }
     load();
