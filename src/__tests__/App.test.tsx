@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { confirm as confirmDialog, open } from "@tauri-apps/plugin-dialog";
 
@@ -807,6 +807,258 @@ describe("App Header and Panel Accessibility", () => {
     expect(screen.getByLabelText("Editor")).toBeDisabled();
     expect(screen.getByLabelText("Editor")).toHaveValue("");
     expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("");
+  });
+
+  it("does not delete an item when a backup restore replaced its database", async () => {
+    const user = userEvent.setup();
+    let confirmDelete: (value: boolean) => void = () => {};
+    vi.mocked(confirmDialog).mockReturnValue(
+      new Promise<boolean>((resolve) => { confirmDelete = resolve; }),
+    );
+    const backups = [{
+      fileName: "grimoire-1700000000-manual.sqlite",
+      createdAt: "1700000000",
+      sizeBytes: 2048,
+      kind: "manual",
+    }];
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_backups_list") return backups;
+      return defaultImpl(cmd, args);
+    });
+
+    await openDemoWithTwoItems(user);
+    await user.click(screen.getByLabelText("Delete Chapter 1"));
+    expect(confirmDialog).toHaveBeenCalled();
+
+    // The writer starts a restore while the delete dialog waits for an answer.
+    await user.click(screen.getByLabelText("Settings"));
+    await user.click(await screen.findByRole("button", { name: /Restore backup from/ }));
+    const warning = await screen.findByText(/Restoring replaces the current project data/);
+    const confirmingRow = warning.closest("li");
+    expect(confirmingRow).not.toBeNull();
+    await user.click(
+      within(confirmingRow as HTMLElement).getByRole("button", { name: /Restore backup from/ }),
+    );
+    expect(await screen.findByText("Project restored from backup.")).toBeInTheDocument();
+
+    // The answer arrives after the restore. It must not delete from the
+    // restored database.
+    await act(async () => { confirmDelete(true); });
+    expect(await screen.findByText("A backup restore changed the database. The item was not deleted.")).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith("db_delete_item", expect.anything());
+    expect(screen.getByLabelText("Delete Chapter 1")).toBeInTheDocument();
+  });
+
+  it("does not delete while a backup restore is still running", async () => {
+    const user = userEvent.setup();
+    vi.mocked(confirmDialog).mockResolvedValue(true);
+    let releaseRestore: () => void = () => {};
+    const restoreGate = new Promise<void>((resolve) => { releaseRestore = resolve; });
+    const backups = [{
+      fileName: "grimoire-1700000000-manual.sqlite",
+      createdAt: "1700000000",
+      sizeBytes: 2048,
+      kind: "manual",
+    }];
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_backups_list") return backups;
+      if (cmd === "project_backup_restore") {
+        await restoreGate;
+        return { restoredFrom: backups[0].fileName, safetyBackup: null };
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    await openDemoWithTwoItems(user);
+    await user.click(screen.getByLabelText("Settings"));
+    await user.click(await screen.findByRole("button", { name: /Restore backup from/ }));
+    const warning = await screen.findByText(/Restoring replaces the current project data/);
+    const confirmingRow = warning.closest("li");
+    expect(confirmingRow).not.toBeNull();
+    await user.click(
+      within(confirmingRow as HTMLElement).getByRole("button", { name: /Restore backup from/ }),
+    );
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("project_backup_restore", expect.anything()),
+    );
+
+    // The writer closes Settings and clicks delete while the restore runs.
+    await user.click(screen.getByLabelText("Close settings"));
+    await user.click(screen.getByLabelText("Delete Chapter 1"));
+
+    expect(await screen.findByText("A backup restore changed the database. The item was not deleted.")).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith("db_delete_item", expect.anything());
+    expect(confirmDialog).not.toHaveBeenCalled();
+
+    await act(async () => { releaseRestore(); });
+    expect(await screen.findByText("Project restored from backup.")).toBeInTheDocument();
+  });
+
+  it("refuses an overlapping restore and keeps the delete guard until the first ends", async () => {
+    const user = userEvent.setup();
+    vi.mocked(confirmDialog).mockResolvedValue(true);
+    let releaseRestore: () => void = () => {};
+    const restoreGate = new Promise<void>((resolve) => { releaseRestore = resolve; });
+    let restoreCalls = 0;
+    const backups = [{
+      fileName: "grimoire-1700000000-manual.sqlite",
+      createdAt: "1700000000",
+      sizeBytes: 2048,
+      kind: "manual",
+    }];
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_backups_list") return backups;
+      if (cmd === "project_backup_restore") {
+        restoreCalls += 1;
+        await restoreGate;
+        return { restoredFrom: backups[0].fileName, safetyBackup: null };
+      }
+      if (cmd === "db_delete_item") return treeWithOneItem("item-2", "Chapter 2");
+      return defaultImpl(cmd, args);
+    });
+
+    await openDemoWithTwoItems(user);
+    await user.click(screen.getByLabelText("Settings"));
+    await user.click(await screen.findByRole("button", { name: /Restore backup from/ }));
+    const firstWarning = await screen.findByText(/Restoring replaces the current project data/);
+    const firstRow = firstWarning.closest("li");
+    expect(firstRow).not.toBeNull();
+    await user.click(
+      within(firstRow as HTMLElement).getByRole("button", { name: /Restore backup from/ }),
+    );
+    await waitFor(() => expect(restoreCalls).toBe(1));
+
+    // Reopen Settings while the first restore is still running.
+    await user.click(screen.getByLabelText("Close settings"));
+    await user.click(screen.getByLabelText("Settings"));
+    await user.click(await screen.findByRole("button", { name: /Restore backup from/ }));
+    const secondWarning = await screen.findByText(/Restoring replaces the current project data/);
+    const secondRow = secondWarning.closest("li");
+    expect(secondRow).not.toBeNull();
+    await user.click(
+      within(secondRow as HTMLElement).getByRole("button", { name: /Restore backup from/ }),
+    );
+
+    // The second attempt is refused before it can touch the database.
+    expect(await screen.findByText("A backup restore is already running. Wait for it to finish.")).toBeInTheDocument();
+    expect(restoreCalls).toBe(1);
+
+    // The delete guard stays closed for the first restore.
+    await user.click(screen.getByLabelText("Close settings"));
+    await user.click(screen.getByLabelText("Delete Chapter 1"));
+    expect(await screen.findByText("A backup restore changed the database. The item was not deleted.")).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith("db_delete_item", expect.anything());
+    expect(confirmDialog).not.toHaveBeenCalled();
+
+    // When the first restore ends, the guard opens again.
+    await act(async () => { releaseRestore(); });
+    expect(await screen.findByText("Project restored from backup.")).toBeInTheDocument();
+    await user.click(screen.getByLabelText("Delete Chapter 1"));
+    expect(await screen.findByText("Item deleted")).toBeInTheDocument();
+  });
+
+  it("reloads the Vault when a failed restore drops an in-flight delete result", async () => {
+    const user = userEvent.setup();
+    vi.mocked(confirmDialog).mockResolvedValue(true);
+    let releaseDelete: () => void = () => {};
+    const deleteGate = new Promise<void>((resolve) => { releaseDelete = resolve; });
+    let failRestore: () => void = () => {};
+    const restoreGate = new Promise<void>((resolve) => { failRestore = resolve; });
+    let deleted = false;
+    const backups = [{
+      fileName: "grimoire-1700000000-manual.sqlite",
+      createdAt: "1700000000",
+      sizeBytes: 2048,
+      kind: "manual",
+    }];
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_backups_list") return backups;
+      if (cmd === "project_backup_restore") {
+        await restoreGate;
+        throw new Error("The backup is damaged.");
+      }
+      if (cmd === "db_delete_item") {
+        await deleteGate;
+        deleted = true;
+        return treeWithOneItem("item-2", "Chapter 2");
+      }
+      if (cmd === "db_get_vault_tree" && deleted) {
+        return treeWithOneItem("item-2", "Chapter 2");
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    await openDemoWithTwoItems(user);
+    await user.click(screen.getByLabelText("Delete Chapter 1"));
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("db_delete_item", expect.anything()),
+    );
+
+    // Start a restore while the delete is still running, then let it fail.
+    await user.click(screen.getByLabelText("Settings"));
+    await user.click(await screen.findByRole("button", { name: /Restore backup from/ }));
+    const warning = await screen.findByText(/Restoring replaces the current project data/);
+    const confirmingRow = warning.closest("li");
+    expect(confirmingRow).not.toBeNull();
+    await user.click(
+      within(confirmingRow as HTMLElement).getByRole("button", { name: /Restore backup from/ }),
+    );
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("project_backup_restore", expect.anything()),
+    );
+
+    // The delete finishes during the restore. Its old tree is dropped; the
+    // restore failure must reload the tree so the deleted item does not stay.
+    await act(async () => { releaseDelete(); });
+    expect(await screen.findByText("A backup restore interrupted the delete. The Vault will refresh.")).toBeInTheDocument();
+
+    await act(async () => { failRestore(); });
+    expect(await screen.findByText("The backup is damaged.")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Delete Chapter 1")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByLabelText("Delete Chapter 2")).toBeInTheDocument();
+  });
+
+  it("reloads the editor after a failed restore that installed the backup", async () => {
+    const user = userEvent.setup();
+    let restored = false;
+    const backups = [{
+      fileName: "grimoire-1700000000-manual.sqlite",
+      createdAt: "1700000000",
+      sizeBytes: 2048,
+      kind: "manual",
+    }];
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_backups_list") return backups;
+      if (cmd === "project_backup_restore") {
+        restored = true;
+        throw new Error("The backup was restored, but the project could not be prepared.");
+      }
+      if (cmd === "db_get_item" && restored) {
+        const base = (await defaultImpl(cmd, args)) as Record<string, unknown>;
+        return { ...base, content: "Restored body", plainText: "Restored body" };
+      }
+      return defaultImpl(cmd, args);
+    });
+
+    await openDemoWithTwoItems(user);
+    await user.click(screen.getByLabelText("Settings"));
+    await user.click(await screen.findByRole("button", { name: /Restore backup from/ }));
+    const warning = await screen.findByText(/Restoring replaces the current project data/);
+    const confirmingRow = warning.closest("li");
+    expect(confirmingRow).not.toBeNull();
+    await user.click(
+      within(confirmingRow as HTMLElement).getByRole("button", { name: /Restore backup from/ }),
+    );
+
+    expect(await screen.findByText("The backup was restored, but the project could not be prepared.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("Editor")).toHaveValue("Restored body"));
   });
 
   it("does not archive an item whose queued write fails", async () => {

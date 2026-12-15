@@ -40,6 +40,12 @@ type PendingSave = { itemId: string; projectPath: string; title: string; content
 
 /** Wait after the last keystroke before the autosave write. */
 const AUTOSAVE_DELAY_MS = 850;
+/** Shown when a Vault delete stops because a backup restore replaced the database. */
+const RESTORE_REPLACED_MESSAGE = "A backup restore changed the database. The item was not deleted.";
+/** Shown when a Vault delete was already running while a backup restore replaced the database. */
+const RESTORE_INTERRUPTED_DELETE_MESSAGE = "A backup restore interrupted the delete. The Vault will refresh.";
+/** Shown when a second restore starts before the first one ends. */
+const RESTORE_BUSY_MESSAGE = "A backup restore is already running. Wait for it to finish.";
 
 /** One key per item, so edits for two items can wait at the same time. */
 function pendingSaveKey(itemId: string, projectPath: string) {
@@ -179,6 +185,10 @@ export function App() {
   const activeProjectPathRef = useRef("");
   /** Numbers project opens, so a slow open cannot replace a newer one. */
   const openRequestRef = useRef(0);
+  /** Bumped when a backup restore replaces the database or reloads it. */
+  const dataGenerationRef = useRef(0);
+  /** True from the start of a restore until the restored project reloads or the restore fails. */
+  const restoreInProgressRef = useRef(false);
   useEffect(() => { activeProjectPathRef.current = project?.projectPath ?? ""; }, [project]);
   useEffect(() => { activeItemIdRef.current = activeItemId; }, [activeItemId]);
 
@@ -212,15 +222,31 @@ export function App() {
   // Refresh tree
   const refreshTree = useCallback(async (selectItemId?: string) => {
     if (!project) return;
-    const tree = await loadVaultTree(project.projectPath);
+    const projectPath = project.projectPath;
+    const tree = await loadVaultTree(projectPath);
+    // A slow read must not put an old project's tree into a new workspace.
+    if (activeProjectPathRef.current !== projectPath) return;
     setVaultTree(tree);
     if (selectItemId) {
       setActiveItemId(selectItemId);
-    } else if (!flattenVaultItems(tree).some((i) => i.id === activeItemId)) {
+    } else if (!flattenVaultItems(tree).some((i) => i.id === activeItemIdRef.current)) {
       const first = flattenVaultItems(tree)[0];
       if (first) setActiveItemId(first.id);
+      else {
+        // No items are left, so keep no text from the item that is gone.
+        setActiveItemId("");
+        editorItemIdRef.current = "";
+        loadedKeyRef.current = "";
+        editorValuesRef.current = { title: "", content: "" };
+        lastSavedRef.current = { itemId: "", title: "", content: "" };
+        setLoadedItemId("");
+        setEditorTitle("");
+        setEditorContent("");
+        setSaveState("idle");
+        setSaveError(null);
+      }
     }
-  }, [project, activeItemId]);
+  }, [project]);
 
   // ── Saving ──
   // Autosave waits, so a switch or a close can arrive while an edit is still
@@ -430,20 +456,46 @@ export function App() {
     return true;
   }, [beginProjectOpen, flushAutosave]);
 
+  /** Claims the restore guard before a backup restore can replace a database. */
+  const claimRestoreGuard = useCallback(() => {
+    if (restoreInProgressRef.current) {
+      throw new Error(RESTORE_BUSY_MESSAGE);
+    }
+    // Bump the generation before any restore work, so a Vault delete from the
+    // old tree cannot run on the replacement database.
+    dataGenerationRef.current += 1;
+    restoreInProgressRef.current = true;
+  }, []);
+
+  /** Snapshot for panels that must not run a delete after a restore starts. */
+  const getRestoreState = useCallback(() => ({
+    generation: dataGenerationRef.current,
+    restoring: restoreInProgressRef.current,
+  }), []);
+
   /** Flush the last edits, then drop their queued state: a restore replaces them. */
   const prepareForRestore = useCallback(async () => {
-    await flushAutosave();
-    // A failed write can put its edit back, and a new edit can arrive while the
-    // flush runs. Retry once; a second failure stops the restore.
-    if (pendingSavesRef.current.size > 0) {
+    // The restore replaces the database behind the open workspace. Claim the
+    // guard before the first await so a Vault delete from the old tree aborts,
+    // and keep it until the restored project reloads or the restore fails.
+    claimRestoreGuard();
+    try {
       await flushAutosave();
+      // A failed write can put its edit back, and a new edit can arrive while the
+      // flush runs. Retry once; a second failure stops the restore.
+      if (pendingSavesRef.current.size > 0) {
+        await flushAutosave();
+      }
+    } catch (error) {
+      restoreInProgressRef.current = false;
+      throw error;
     }
     pendingSavesRef.current.clear();
     dirtyItemsRef.current.clear();
     latestEditRef.current.clear();
     skippedLoadsRef.current.clear();
     writesFailedRef.current = false;
-  }, [flushAutosave]);
+  }, [claimRestoreGuard, flushAutosave]);
 
   /** Drops the workspace copy: the database behind it does not match the tree. */
   const clearWorkspaceView = useCallback(() => {
@@ -460,44 +512,93 @@ export function App() {
     setSaveError(null);
   }, []);
 
+  /** Reload the Vault tree after a restore, or clear the workspace if it cannot. */
+  const reloadTreeOrClear = useCallback(async () => {
+    const currentProject = project;
+    if (!currentProject || activeProjectPathRef.current !== currentProject.projectPath) return;
+    // The restore may have installed the backup even though it returned an
+    // error. Make the editor and Story Plan read the database again, even when
+    // the same item id is still selected.
+    loadedKeyRef.current = "";
+    setDataReloadToken((token) => token + 1);
+    try {
+      await refreshTree();
+    } catch (error) {
+      // A project switch during the read owns the screen now. Keep its view.
+      if (activeProjectPathRef.current !== currentProject.projectPath) return;
+      console.error("[Grimoire] Vault refresh after restore failed:", error);
+      clearWorkspaceView();
+      showToast(`The Vault could not reload: ${describeError(error)}`);
+    }
+  }, [clearWorkspaceView, project, refreshTree, showToast]);
+
+  /** Keeps the guard closed until the tree matches the database again. */
+  const reconcileAfterRestore = useCallback(() => {
+    restoreInProgressRef.current = true;
+    void reloadTreeOrClear()
+      .catch((error) => {
+        console.error("[Grimoire] Vault reconcile after restore failed:", error);
+      })
+      .finally(() => {
+        restoreInProgressRef.current = false;
+      });
+  }, [reloadTreeOrClear]);
+
   /** Reload the project from the restored database. */
   const handleProjectRestored = useCallback(async () => {
     const restoredProject = project;
-    if (!restoredProject) return;
-    // A restore can outlive Settings. A late completion must not displace a
-    // different project the writer opened in the meantime.
-    if (activeProjectPathRef.current !== restoredProject.projectPath) {
-      showToast("Backup restored. Open the project to see it.");
-      return;
-    }
-    loadedKeyRef.current = "";
-    setDataReloadToken((token) => token + 1);
-    setSettingsOpen(false);
     try {
-      const published = await loadProjectIntoWorkspace(restoredProject, { strict: true });
-      if (!published) {
-        // A newer open took the screen while the repaired tree was read. If it
-        // is this same project, the tree on show predates the restore: drop it
-        // rather than let stale item ids take edits.
-        if (activeProjectPathRef.current === restoredProject.projectPath) {
-          clearWorkspaceView();
-        }
-        showToast("Backup restored. Open the project to see it.");
-        return;
-      }
+      if (!restoredProject) return;
+      // A restore can outlive Settings. A late completion must not displace a
+      // different project the writer opened in the meantime.
       if (activeProjectPathRef.current !== restoredProject.projectPath) {
         showToast("Backup restored. Open the project to see it.");
         return;
       }
-      showToast("Project restored from backup.");
-    } catch (error) {
-      console.error("[Grimoire] restored project reload failed:", error);
-      // The database on disk is restored, but the old tree is not evidence of
-      // what it now holds. Clear it rather than show stale or demo data.
-      clearWorkspaceView();
-      showToast(`Backup restored, but the workspace did not reload: ${describeError(error)}`);
+      // The backup restore has replaced this project's database. Bump the
+      // generation before the reload, so a delete confirmed against the old
+      // tree cannot run on the restored copy.
+      dataGenerationRef.current += 1;
+      loadedKeyRef.current = "";
+      setDataReloadToken((token) => token + 1);
+      setSettingsOpen(false);
+      try {
+        const published = await loadProjectIntoWorkspace(restoredProject, { strict: true });
+        if (!published) {
+          // A newer open took the screen while the repaired tree was read. If it
+          // is this same project, the tree on show predates the restore: drop it
+          // rather than let stale item ids take edits.
+          if (activeProjectPathRef.current === restoredProject.projectPath) {
+            clearWorkspaceView();
+          }
+          showToast("Backup restored. Open the project to see it.");
+          return;
+        }
+        if (activeProjectPathRef.current !== restoredProject.projectPath) {
+          showToast("Backup restored. Open the project to see it.");
+          return;
+        }
+        showToast("Project restored from backup.");
+      } catch (error) {
+        console.error("[Grimoire] restored project reload failed:", error);
+        // The database on disk is restored, but the old tree is not evidence of
+        // what it now holds. Clear it rather than show stale or demo data.
+        clearWorkspaceView();
+        showToast(`Backup restored, but the workspace did not reload: ${describeError(error)}`);
+      }
+    } finally {
+      restoreInProgressRef.current = false;
     }
   }, [clearWorkspaceView, loadProjectIntoWorkspace, project, showToast]);
+
+  /** A failed restore may still have changed the database: reconcile the workspace. */
+  const handleRestoreFailed = useCallback(() => {
+    // A failed restore can leave the database changed (the backend can put the
+    // old project back, install the backup and fail to prepare it, or leave an
+    // incomplete file). Reload the tree before Vault actions run again; clear
+    // the workspace if it cannot be read.
+    reconcileAfterRestore();
+  }, [reconcileAfterRestore]);
 
   // Boot
   useEffect(() => {
@@ -787,6 +888,9 @@ export function App() {
   }, [showToast]);
 
   const handleRecoveryRestored = useCallback(async (projectPath: string) => {
+    // The recovery restore has replaced the database. Bump the generation so a
+    // Vault delete from the old tree cannot run on the restored copy.
+    dataGenerationRef.current += 1;
     const requestId = beginProjectOpen();
     try {
       const metadata = await openProject(projectPath);
@@ -798,6 +902,8 @@ export function App() {
     } catch (error) {
       console.error("[Grimoire] restored project open failed:", error);
       showToast(`Backup restored, but the project did not open: ${describeError(error)}`);
+    } finally {
+      restoreInProgressRef.current = false;
     }
   }, [beginProjectOpen, loadProjectIntoWorkspace, showToast]);
 
@@ -937,8 +1043,17 @@ export function App() {
   const handleDeleteItem = useCallback(async (itemId: string) => {
     if (!project || tauriState !== "awake") return;
     if (busyIdsRef.current.has(itemId)) return;
+    if (restoreInProgressRef.current) {
+      showToast(RESTORE_REPLACED_MESSAGE);
+      return;
+    }
     const target = vaultFlatItems.find((item) => item.id === itemId);
     const projectPath = project.projectPath;
+    // A backup restore replaces the database behind this path. A delete that
+    // started against the old tree must not run on the restored copy.
+    const generation = dataGenerationRef.current;
+    const restoreReplacedDatabase = () =>
+      restoreInProgressRef.current || dataGenerationRef.current !== generation;
     const key = pendingSaveKey(itemId, projectPath);
     // The editor takes no new edits while the delete runs, so the flush below
     // is the last word on this item. Hold the marker across the dialog too, so
@@ -956,9 +1071,17 @@ export function App() {
         showToast("Project changed. The item was not deleted.");
         return;
       }
+      if (restoreReplacedDatabase()) {
+        showToast(RESTORE_REPLACED_MESSAGE);
+        return;
+      }
       await flushAutosave();
       if (activeProjectPathRef.current !== projectPath) {
         showToast("Project changed. The item was not deleted.");
+        return;
+      }
+      if (restoreReplacedDatabase()) {
+        showToast(RESTORE_REPLACED_MESSAGE);
         return;
       }
       if (dirtyItemsRef.current.has(key)) {
@@ -976,6 +1099,18 @@ export function App() {
       // the old project's tree out of the new workspace.
       if (activeProjectPathRef.current !== projectPath) {
         showToast("The item was deleted in the previous project.");
+        return;
+      }
+      // A backup restore can replace the database while the delete is running.
+      // The old tree must not replace the restored one.
+      if (restoreReplacedDatabase()) {
+        if (!restoreInProgressRef.current) {
+          // No restore handler will reload the tree now. Reconcile it before
+          // Vault actions can run again: the delete may have finished on the
+          // unchanged database after a failed restore.
+          reconcileAfterRestore();
+        }
+        showToast(RESTORE_INTERRUPTED_DELETE_MESSAGE);
         return;
       }
       setVaultTree(tree);
@@ -1000,7 +1135,7 @@ export function App() {
       showToast("Item deleted");
     } catch (err) { showToast(describeError(err)); }
     finally { markItemBusy(itemId, false); }
-  }, [project, tauriState, vaultFlatItems, showToast, selectItem, flushAutosave]);
+  }, [project, tauriState, vaultFlatItems, showToast, selectItem, flushAutosave, reconcileAfterRestore]);
 
   // Create node (for VaultTree — accepts parentId)
   const handleCreateVaultNode = useCallback(async (nodeType: "wing" | "hall" | "room" | "drawer" | "item", parentId?: string) => {
@@ -1246,11 +1381,16 @@ export function App() {
                 // edits in memory. Flush and drop them before the restore.
                 if (project && recoveryPath === project.projectPath) {
                   await prepareForRestore();
+                  return;
                 }
+                // Other project folders still need the guard, so a Vault
+                // delete cannot run against a database the restore replaces.
+                claimRestoreGuard();
               }}
               onRestored={() => {
                 if (recoveryPath) return handleRecoveryRestored(recoveryPath);
               }}
+              onRestoreFailed={handleRestoreFailed}
             />
           </div>
         </div>
@@ -1346,6 +1486,7 @@ export function App() {
                     vaultItems={vaultFlatItems}
                     showToast={showToast}
                     onOpenLinkedItem={(itemId) => { selectItem(itemId); setLeftTab("vault"); }}
+                    getRestoreState={getRestoreState}
                     providers={coWriter.providers}
                     activeProvider={coWriter.activeProvider}
                     providerSettings={coWriter.activeProviderSettings}
@@ -1564,6 +1705,7 @@ export function App() {
         projectPath={project?.projectPath ?? ""}
         onBeforeRestore={prepareForRestore}
         onProjectRestored={handleProjectRestored}
+        onRestoreFailed={handleRestoreFailed}
         ollamaUrl={coWriter.baseUrlDraft ?? "http://127.0.0.1:11434"}
         onOllamaUrlChange={coWriter.setBaseUrlDraft}
         activeProvider={coWriter.activeProvider}

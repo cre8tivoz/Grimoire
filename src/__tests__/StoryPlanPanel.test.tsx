@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { StoryPlanPanel } from "../features/storyplan/StoryPlanPanel";
 import * as storyplanApp from "../app/storyplan";
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn() }));
 
 // Mock storyplan bridge functions
 vi.mock("../app/storyplan", async () => {
@@ -15,6 +18,7 @@ vi.mock("../app/storyplan", async () => {
     createStoryPlan: vi.fn(),
     createStoryBeat: vi.fn(),
     updateStoryPlan: vi.fn(),
+    deleteStoryScene: vi.fn(),
   };
 });
 
@@ -481,6 +485,117 @@ describe("StoryPlanPanel accessibility", () => {
 
     expect(await screen.findByText("Alice enters.")).toBeInTheDocument();
     expect(screen.getByLabelText("Synopsis")).toHaveValue("Original synopsis");
+  });
+
+  it("asks the dialog plugin before deleting a scene", async () => {
+    const user = userEvent.setup();
+    const plan: storyplanApp.StoryPlanDetail = {
+      id: "plan_1",
+      projectName: "Test Project",
+      logline: "Test logline",
+      synopsis: "Test synopsis",
+      status: "draft",
+      createdAt: "",
+      updatedAt: "",
+      scenes: [{
+        id: "scene_1",
+        planId: "plan_1",
+        title: "The Meeting",
+        setting: "Cafe",
+        summary: "Two characters talk",
+        sortOrder: 0,
+        createdAt: "",
+        updatedAt: "",
+        linkedItemId: null,
+        beats: [],
+      }],
+    };
+    vi.mocked(storyplanApp.listStoryPlans).mockResolvedValue({ plans: [plan] });
+    vi.mocked(storyplanApp.getStoryPlan).mockResolvedValue(plan);
+    vi.mocked(storyplanApp.deleteStoryScene).mockResolvedValue(plan);
+    vi.mocked(confirmDialog).mockResolvedValue(true);
+
+    render(
+      <StoryPlanPanel
+        projectPath="/test/project.grimoire"
+        vaultItems={[]}
+        showToast={noop}
+        onOpenLinkedItem={noop}
+        providers={["ollama"]}
+        activeProvider="ollama"
+        providerSettings={null}
+        providerModels={null}
+        onProviderChange={noop}
+        onRefreshModels={noop}
+      />
+    );
+
+    await user.click(await screen.findByLabelText('Delete scene "The Meeting"'));
+    expect(confirmDialog).toHaveBeenCalledWith(
+      'Delete scene "The Meeting" and its beats?',
+      expect.objectContaining({ kind: "warning" }),
+    );
+    await waitFor(() => expect(storyplanApp.deleteStoryScene).toHaveBeenCalledWith(
+      "/test/project.grimoire",
+      "scene_1",
+    ));
+  });
+
+  it("does not delete a scene when a backup restore starts while the dialog is open", async () => {
+    const user = userEvent.setup();
+    const plan: storyplanApp.StoryPlanDetail = {
+      id: "plan_1",
+      projectName: "Test Project",
+      logline: "Test logline",
+      synopsis: "Test synopsis",
+      status: "draft",
+      createdAt: "",
+      updatedAt: "",
+      scenes: [{
+        id: "scene_1",
+        planId: "plan_1",
+        title: "The Meeting",
+        setting: "Cafe",
+        summary: "Two characters talk",
+        sortOrder: 0,
+        createdAt: "",
+        updatedAt: "",
+        linkedItemId: null,
+        beats: [],
+      }],
+    };
+    let resolveConfirm: (value: boolean) => void = () => {};
+    vi.mocked(confirmDialog).mockReturnValue(
+      new Promise<boolean>((resolve) => { resolveConfirm = resolve; }),
+    );
+    vi.mocked(storyplanApp.listStoryPlans).mockResolvedValue({ plans: [plan] });
+    vi.mocked(storyplanApp.getStoryPlan).mockResolvedValue(plan);
+    let generation = 0;
+    const getRestoreState = vi.fn(() => ({ generation, restoring: false }));
+
+    render(
+      <StoryPlanPanel
+        projectPath="/test/project.grimoire"
+        vaultItems={[]}
+        showToast={noop}
+        onOpenLinkedItem={noop}
+        providers={["ollama"]}
+        activeProvider="ollama"
+        providerSettings={null}
+        providerModels={null}
+        onProviderChange={noop}
+        onRefreshModels={noop}
+        getRestoreState={getRestoreState}
+      />
+    );
+
+    await user.click(await screen.findByLabelText('Delete scene "The Meeting"'));
+    expect(confirmDialog).toHaveBeenCalled();
+    // A backup restore replaced the workspace while the dialog waited.
+    generation = 1;
+    await act(async () => { resolveConfirm(true); });
+    await waitFor(() => expect(getRestoreState.mock.calls.length).toBeGreaterThan(1));
+    expect(storyplanApp.deleteStoryScene).not.toHaveBeenCalled();
   });
 
   it("drops a stale plan list when the project changes mid-request", async () => {

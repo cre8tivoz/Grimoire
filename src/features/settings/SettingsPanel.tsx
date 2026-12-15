@@ -26,6 +26,8 @@ interface SettingsPanelProps {
   onBeforeRestore: () => Promise<void>;
   /** Reload the project after a backup restore. */
   onProjectRestored: () => void | Promise<void>;
+  /** Called when a backup restore fails before the reload. */
+  onRestoreFailed?: () => void;
 }
 
 export function SettingsPanel({
@@ -46,6 +48,7 @@ export function SettingsPanel({
   hasApiKey,
   onBeforeRestore,
   onProjectRestored,
+  onRestoreFailed,
 }: SettingsPanelProps) {
   useEffect(() => {
     if (!isOpen) return;
@@ -106,6 +109,7 @@ export function SettingsPanel({
               projectPath={projectPath}
               onBeforeRestore={onBeforeRestore}
               onRestored={onProjectRestored}
+              onRestoreFailed={onRestoreFailed}
             />
           ) : null}
 

@@ -14,6 +14,8 @@ type ProjectBackupsProps = {
   onBeforeRestore: () => Promise<void>;
   /** Reload the project after a successful restore. */
   onRestored: () => void | Promise<void>;
+  /** Called when the restore fails before the reload. */
+  onRestoreFailed?: () => void;
 };
 
 function kindLabel(kind: string) {
@@ -45,6 +47,7 @@ export function ProjectBackups({
   projectPath,
   onBeforeRestore,
   onRestored,
+  onRestoreFailed,
 }: ProjectBackupsProps) {
   const [backups, setBackups] = useState<ProjectBackup[]>([]);
   const [loading, setLoading] = useState(true);
@@ -89,10 +92,19 @@ export function ProjectBackups({
     setStatus(null);
     try {
       await onBeforeRestore();
+    } catch (err) {
+      // Nothing was restored, so the workspace and any active restore guard
+      // stay as they are. App reports the busy case through this error.
+      setError(describeError(err));
+      setBusy(null);
+      return;
+    }
+    try {
       await restoreProjectBackup(projectPath, fileName);
       setConfirmFile(null);
       await onRestored();
     } catch (err) {
+      onRestoreFailed?.();
       setError(describeError(err));
     } finally {
       setBusy(null);
