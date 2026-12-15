@@ -17,8 +17,8 @@ Build under test: `0.4.0-beta.1`.
 
 ## Automated Baseline
 
-Run on 2026-12-14. Mac: macOS 15.8.3, Apple Silicon (`arm64`). This is a
-developer Mac, not a clean machine.
+Run on 2026-12-14; the built-app test ran on 2026-12-15. Mac: macOS 15.8.3,
+Apple Silicon (`arm64`). This is a developer Mac, not a clean machine.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
@@ -27,6 +27,7 @@ developer Mac, not a clean machine.
 | Rust formatting (`cargo fmt --all --check`) | PASS | No output |
 | Rust tests (`cargo test`) | PASS | 207 passed, 0 failed |
 | Rust lints (`cargo clippy --all-targets -- -D warnings`) | PASS | No warnings |
+| Built-app Load Demo test (`npm run test:e2e`) | PASS | 2 passing (6 s); 15 s total. 2026-12-15, macOS 15.8.3 (`arm64`), app `0.4.0-beta.1`. PR #180. |
 
 The GitHub Actions workflows are paused while the account is near its monthly
 minute limit. These local runs replace them for this pass.
