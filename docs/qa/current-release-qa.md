@@ -1,10 +1,10 @@
-# 1.0 Release QA
+# Current Release QA
 
 Status: **IN PROGRESS**. The automated checks ran on one Mac. The packaged
 build and the human click-through are not complete yet, so issue #141 stays
 open.
 
-Build under test: `0.4.0-beta.1` (the 1.0 candidate line).
+Build under test: `0.4.0-beta.1`.
 
 ## Evidence Rules
 
@@ -23,7 +23,7 @@ developer Mac, not a clean machine.
 | Check | Result | Evidence |
 | --- | --- | --- |
 | Frontend type-check and build (`npm run build`) | PASS | Vite built the client in 164 ms |
-| Frontend tests (`npm test`) | PASS | 21 files, 162 tests |
+| Frontend tests (`npm test`) | PASS | 21 files, 173 tests |
 | Rust formatting (`cargo fmt --all --check`) | PASS | No output |
 | Rust tests (`cargo test`) | PASS | 207 passed, 0 failed |
 | Rust lints (`cargo clippy --all-targets -- -D warnings`) | PASS | No warnings |
@@ -75,7 +75,7 @@ build folder.
 | Close the window and reopen | NOT RUN | |
 | The last edit is saved | NOT RUN | |
 | Archive an item; confirm the UI and the tree | NOT RUN | |
-| Delete an item; confirm the UI and the tree | NOT RUN | The delete control exists with a confirmation step; needs the human click-through. |
+| Delete a Vault item; confirm the dialog and the tree | NOT RUN | The delete control exists with a confirmation step; needs the human click-through. |
 
 The Vault tree now has a delete control with a confirmation step. The human
 pass still needs to confirm the item leaves the UI and the database.
@@ -119,6 +119,6 @@ pass still needs to confirm the item leaves the UI and the database.
 
 ## Sign-Off
 
-| Release | macOS result | Windows result | Date | Tester |
+| Release version | macOS result | Windows result | Date | Tester |
 | --- | --- | --- | --- | --- |
-| 1.0 | PENDING | PENDING | | |
+| 0.4.0-beta.1 | PENDING | PENDING | | |
