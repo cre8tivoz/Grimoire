@@ -896,6 +896,70 @@ describe("App Header and Panel Accessibility", () => {
     expect(await screen.findByText("Project restored from backup.")).toBeInTheDocument();
   });
 
+  it("refuses an overlapping restore and keeps the delete guard until the first ends", async () => {
+    const user = userEvent.setup();
+    vi.mocked(confirmDialog).mockResolvedValue(true);
+    let releaseRestore: () => void = () => {};
+    const restoreGate = new Promise<void>((resolve) => { releaseRestore = resolve; });
+    let restoreCalls = 0;
+    const backups = [{
+      fileName: "grimoire-1700000000-manual.sqlite",
+      createdAt: "1700000000",
+      sizeBytes: 2048,
+      kind: "manual",
+    }];
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "project_backups_list") return backups;
+      if (cmd === "project_backup_restore") {
+        restoreCalls += 1;
+        await restoreGate;
+        return { restoredFrom: backups[0].fileName, safetyBackup: null };
+      }
+      if (cmd === "db_delete_item") return treeWithOneItem("item-2", "Chapter 2");
+      return defaultImpl(cmd, args);
+    });
+
+    await openDemoWithTwoItems(user);
+    await user.click(screen.getByLabelText("Settings"));
+    await user.click(await screen.findByRole("button", { name: /Restore backup from/ }));
+    const firstWarning = await screen.findByText(/Restoring replaces the current project data/);
+    const firstRow = firstWarning.closest("li");
+    expect(firstRow).not.toBeNull();
+    await user.click(
+      within(firstRow as HTMLElement).getByRole("button", { name: /Restore backup from/ }),
+    );
+    await waitFor(() => expect(restoreCalls).toBe(1));
+
+    // Reopen Settings while the first restore is still running.
+    await user.click(screen.getByLabelText("Close settings"));
+    await user.click(screen.getByLabelText("Settings"));
+    await user.click(await screen.findByRole("button", { name: /Restore backup from/ }));
+    const secondWarning = await screen.findByText(/Restoring replaces the current project data/);
+    const secondRow = secondWarning.closest("li");
+    expect(secondRow).not.toBeNull();
+    await user.click(
+      within(secondRow as HTMLElement).getByRole("button", { name: /Restore backup from/ }),
+    );
+
+    // The second attempt is refused before it can touch the database.
+    expect(await screen.findByText("A backup restore is already running. Wait for it to finish.")).toBeInTheDocument();
+    expect(restoreCalls).toBe(1);
+
+    // The delete guard stays closed for the first restore.
+    await user.click(screen.getByLabelText("Close settings"));
+    await user.click(screen.getByLabelText("Delete Chapter 1"));
+    expect(await screen.findByText("A backup restore changed the database. The item was not deleted.")).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith("db_delete_item", expect.anything());
+    expect(confirmDialog).not.toHaveBeenCalled();
+
+    // When the first restore ends, the guard opens again.
+    await act(async () => { releaseRestore(); });
+    expect(await screen.findByText("Project restored from backup.")).toBeInTheDocument();
+    await user.click(screen.getByLabelText("Delete Chapter 1"));
+    expect(await screen.findByText("Item deleted")).toBeInTheDocument();
+  });
+
   it("reloads the Vault when a failed restore drops an in-flight delete result", async () => {
     const user = userEvent.setup();
     vi.mocked(confirmDialog).mockResolvedValue(true);

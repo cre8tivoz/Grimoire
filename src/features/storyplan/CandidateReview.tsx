@@ -103,8 +103,10 @@ export function CandidateReview({
 
   const handleAccept = useCallback(async (candidate: StoryCandidate) => {
     setBusyId(candidate.id);
+    let accepted = false;
     try {
       await resolveStoryCandidate(projectPath, candidate.id, "accepted");
+      accepted = true;
       showToast("Candidate accepted — plan updated.");
       if (linkedItemId) {
         const send = await confirmDialog(
@@ -113,10 +115,12 @@ export function CandidateReview({
         );
         if (send) onSelectItem(linkedItemId);
       }
-      await reload();
     } catch (err) {
       showToast(describeError(err));
     } finally {
+      // The acceptance is committed even if the optional Canvas prompt fails,
+      // so refresh the list before the controls come back.
+      if (accepted) await reload();
       setBusyId("");
     }
   }, [projectPath, linkedItemId, onSelectItem, reload, showToast]);

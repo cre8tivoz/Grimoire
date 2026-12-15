@@ -92,6 +92,14 @@ export function ProjectBackups({
     setStatus(null);
     try {
       await onBeforeRestore();
+    } catch (err) {
+      // Nothing was restored, so the workspace and any active restore guard
+      // stay as they are. App reports the busy case through this error.
+      setError(describeError(err));
+      setBusy(null);
+      return;
+    }
+    try {
       await restoreProjectBackup(projectPath, fileName);
       setConfirmFile(null);
       await onRestored();

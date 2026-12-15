@@ -109,6 +109,33 @@ describe("CandidateReview", () => {
     expect(onSelectItem).toHaveBeenCalledWith("item-1");
   });
 
+  it("reloads the candidates when the Canvas prompt rejects after acceptance", async () => {
+    const user = userEvent.setup();
+    const onSelectItem = vi.fn();
+    vi.mocked(confirmDialog).mockRejectedValue(new Error("The dialog failed."));
+    vi.mocked(storyplanApp.resolveStoryCandidate).mockResolvedValue(undefined as never);
+
+    render(
+      <CandidateReview
+        projectPath="/test"
+        targetKind="scene"
+        targetId="sc-1"
+        linkedItemId="item-1"
+        showToast={vi.fn()}
+        onSelectItem={onSelectItem}
+        refreshKey={0}
+      />,
+    );
+
+    await user.click(screen.getByText("Review Candidates"));
+    await screen.findByText("Sample candidate text");
+    expect(storyplanApp.listStoryCandidates).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Accept & Send to Canvas for candidate #1" }));
+
+    await waitFor(() => expect(storyplanApp.listStoryCandidates).toHaveBeenCalledTimes(2));
+    expect(onSelectItem).not.toHaveBeenCalled();
+  });
+
   it("shows check icon on copy button when copy is clicked", async () => {
     const user = userEvent.setup();
     const showToast = vi.fn();

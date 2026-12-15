@@ -130,4 +130,29 @@ describe("ProjectBackups", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("The backup is damaged.");
     expect(props.onRestored).not.toHaveBeenCalled();
   });
+
+  it("does not report a rejected preparation as a failed restore", async () => {
+    const user = userEvent.setup();
+    const onRestoreFailed = vi.fn();
+    vi.mocked(props.onBeforeRestore).mockRejectedValueOnce(
+      new Error("A backup restore is already running. Wait for it to finish."),
+    );
+
+    render(<ProjectBackups {...props} onRestoreFailed={onRestoreFailed} />);
+    await screen.findByRole("list", { name: "Project backups" });
+
+    await user.click(screen.getAllByRole("button", { name: /Restore backup from/ })[0]);
+    const warning = screen.getByText(/Restoring replaces the current project data/);
+    const confirmingRow = warning.closest("li");
+    expect(confirmingRow).not.toBeNull();
+    await user.click(
+      within(confirmingRow as HTMLElement).getByRole("button", {
+        name: /Restore backup from/,
+      }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("A backup restore is already running.");
+    expect(restoreProjectBackup).not.toHaveBeenCalled();
+    expect(onRestoreFailed).not.toHaveBeenCalled();
+  });
 });
