@@ -8,6 +8,10 @@ repository = "https://github.com/witchdaddylabs/grimoire"
 edition = "2021"
 rust-version = "1.92.0"
 
+[features]
+# Built-app WebDriver test only. Never enable this feature in a release build.
+e2e = ["dep:tauri-plugin-wdio-webdriver"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -26,4 +30,5 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-wdio-webdriver = { version = "2.0.0-next.1", optional = true }
 libc = "0.2"

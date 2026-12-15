@@ -37,7 +37,7 @@ fn bring_main_window_forward(app: &tauri::AppHandle) {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // This plugin must be registered first. It stops a second process from
         // opening the same project and autosaving over the first one (#140).
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -134,7 +134,12 @@ fn main() {
                 }
             }
             Ok(())
-        })
+        });
+    // The embedded WebDriver server is test-only (#157). The e2e Cargo
+    // feature enables it for the built-app test; release builds never have it.
+    #[cfg(feature = "e2e")]
+    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+    builder
         .run(tauri::generate_context!())
         .expect("error while running Grimoire");
 }

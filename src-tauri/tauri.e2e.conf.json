@@ -1,0 +1,31 @@
+{
+  "identifier": "com.witchdaddylabs.grimoire.e2e",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Grimoire",
+        "width": 1440,
+        "height": 860,
+        "minWidth": 860,
+        "minHeight": 600,
+        "resizable": true,
+        "maximized": false,
+        "fullscreen": false,
+        "center": true,
+        "incognito": true
+      }
+    ],
+    "security": {
+      "capabilities": [
+        "default",
+        {
+          "identifier": "e2e",
+          "description": "WebDriver access for the built-app test only.",
+          "windows": ["main"],
+          "permissions": ["wdio-webdriver:default"]
+        }
+      ]
+    }
+  }
+}
