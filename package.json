@@ -48,7 +48,7 @@
     "@wdio/cli": "^9.32.0",
     "@wdio/local-runner": "^9.32.0",
     "@wdio/mocha-framework": "^10.2.0",
-    "@wdio/spec-reporter": "^9.32.0",
+    "@wdio/spec-reporter": "^10.2.0",
     "@wdio/tauri-service": "^1.5.1",
     "jsdom": "^31.0.1",
     "tailwindcss": "4.3.5",
