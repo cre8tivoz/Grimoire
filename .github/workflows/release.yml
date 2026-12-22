@@ -119,7 +119,7 @@ jobs:
           shasum -a 256 "$DMG" > grimoire-dmg-sha256.txt
 
       - name: Upload DMG artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Grimoire-dmg
           retention-days: 1
@@ -207,7 +207,7 @@ jobs:
           (Get-FileHash $exe.FullName -Algorithm SHA256).Hash | Out-File -Encoding ascii grimoire-exe-sha256.txt
 
       - name: Upload installer artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Grimoire-windows-nsis
           retention-days: 1
