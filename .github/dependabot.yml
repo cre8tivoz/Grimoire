@@ -14,6 +14,15 @@ updates:
       prefix: "chore(deps)"
       prefix-development: "chore(dev-deps)"
     groups:
+      # Keep all @wdio packages in one PR, including major updates.
+      # This group is first, so @wdio updates do not join npm-minor-and-patch.
+      wdio:
+        patterns:
+          - "@wdio/*"
+        update-types:
+          - major
+          - minor
+          - patch
       npm-minor-and-patch:
         update-types:
           - minor
