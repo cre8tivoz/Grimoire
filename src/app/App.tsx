@@ -179,6 +179,8 @@ export function App() {
   const [focusMode, setFocusMode] = useState(storedPrefs.focusMode);
   const [theme, setTheme] = useState<Theme>(storedPrefs.theme);
   const [toast, setToast] = useState<string | null>(null);
+  /** Clears the toast hide timer, including on unmount. */
+  const toastTimerRef = useRef<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const { ask: askText, dialog: promptDialog } = usePromptDialog();
   /** Current project path, read after an async prompt to catch a project switch. */
@@ -216,7 +218,23 @@ export function App() {
   // Toast helper
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3000);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3000);
+  }, []);
+
+  // A toast timer must not fire after the component unmounts.
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
   }, []);
 
   // Refresh tree
