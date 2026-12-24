@@ -1,8 +1,8 @@
 # Current Release QA
 
-Status: **IN PROGRESS**. The automated checks ran on one Mac. The packaged
-build and the human click-through are not complete yet, so issue #141 stays
-open.
+Status: **IN PROGRESS**. The release workflow built and tested the macOS and
+Windows installers on GitHub runners. The human click-through is not done yet,
+so issue #141 stays open.
 
 Build under test: `0.4.0-beta.1`.
 
@@ -29,8 +29,44 @@ Apple Silicon (`arm64`). This is a developer Mac, not a clean machine.
 | Rust lints (`cargo clippy --all-targets -- -D warnings`) | PASS | No warnings |
 | Built-app Load Demo test (`npm run test:e2e`) | PASS | 2 passing (6 s); 15 s total. 2026-12-15, macOS 15.8.3 (`arm64`), app `0.4.0-beta.1`. PR #180. |
 
-The GitHub Actions workflows are paused while the account is near its monthly
-minute limit. These local runs replace them for this pass.
+## Release Workflow Run
+
+Tag `v0.4.0-beta.1` at commit `de53ece` (main), 2026-12-24. Workflow run
+[51485346013](https://github.com/cre8tivoz/Grimoire/actions/runs/51485346013)
+("Build & Release DMG").
+
+The first run at this tag (run 51469408475, commit `02ccdd9`) failed in the
+Windows job: one Rust test
+(`a_record_with_a_live_database_does_not_block_the_next_open`) failed with
+`The file exists. (os error 80)` because two parallel tests got the same clock
+value. PR #193 (`5b03c11`) makes `timestamp_nanos()` unique in each process.
+The tag moved to `de53ece`, and the second run passed.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| macOS job: frontend tests (`npm test`) | PASS | 21 files, 173 tests |
+| macOS job: Rust tests (`cargo test`) | PASS | 208 passed, 0 failed |
+| macOS job: universal build | PASS | `lipo -archs`: `Architectures: x86_64 arm64` |
+| macOS job: DMG with unlock helper | PASS | `Grimoire_universal.dmg` |
+| Windows job: frontend tests (`npm test`) | PASS | 21 files, 173 tests |
+| Windows job: Rust tests (`cargo test`) | PASS | 203 passed, 0 failed (5 tests are Unix-only) |
+| Windows job: NSIS installer | PASS | `Grimoire_0.4.0-beta.1_x64-setup.exe` |
+| Checksums | PASS | `grimoire-dmg-sha256.txt`, `grimoire-exe-sha256.txt` |
+
+## Published Release Assets
+
+Release `v0.4.0-beta.1` (prerelease):
+https://github.com/cre8tivoz/Grimoire/releases/tag/v0.4.0-beta.1
+
+| File | Size (bytes) | SHA-256 |
+| --- | --- | --- |
+| `Grimoire_universal.dmg` | 16565742 | `a3e52bbc3a800b1d7f69d05edcd8cbe8a8c4861aed0b81d35a1f5682f1ad9ca3` |
+| `Grimoire_0.4.0-beta.1_x64-setup.exe` | 4904640 | `7529176df5a61ca9a465fc841dfc5688d359d2afcb814c35a02c0c9489190be6` |
+| `grimoire-dmg-sha256.txt` | 125 | Matches the DMG hash above |
+| `grimoire-exe-sha256.txt` | 66 | Matches the EXE hash above |
+
+The automated release build and tests pass on the GitHub runners. This does not
+cover the human click-through below.
 
 ## Packaged macOS Artifact
 
