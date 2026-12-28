@@ -345,6 +345,30 @@ select:focus-visible,
   gap: 12px;
 }
 
+/* #197: the Co-Writer heading block opens the chat. A transparent button
+   stretches over the title/subtitle so the whole area is one click target
+   while the h3 stays a real heading. */
+.panel-heading-clickable {
+  position: relative;
+  cursor: pointer;
+}
+
+.panel-heading-clickable:hover h3,
+.panel-heading-clickable:hover p {
+  color: var(--parchment-primary);
+}
+
+.panel-heading-hit-area {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
 .panel-collapse-button {
   flex: 0 0 auto;
   width: 34px;

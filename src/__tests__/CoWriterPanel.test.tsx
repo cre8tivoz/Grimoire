@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { CoWriterPanel } from "../features/cowriter/CoWriterPanel";
 import { providerLabels } from "../app/ai";
 import type { ToolSectionId } from "../components/types";
@@ -178,3 +179,49 @@ describe("CoWriterPanel Accessibility", () => {
     expect(resultBtn).toHaveAttribute("title", 'Open "Dark Forest" in Canvas');
   });
 });
+
+describe("Co-Writer header opens the chat (#197)", () => {
+  it("renders the heading title/subtitle block as a labelled button", () => {
+    render(<CoWriterPanel {...defaultProps} />);
+    const headerButton = screen.getByRole("button", { name: "Open the Co-Writer chat" });
+    expect(headerButton).toBeInTheDocument();
+    expect(screen.getByText("The Co-Writer")).toBeInTheDocument();
+  });
+
+  it("opens the closed Co-Writer section when the header is clicked", async () => {
+    const onToggleToolSection = vi.fn();
+    const closedSections = new Set<ToolSectionId>(["retrieval", "engine", "wards", "about"]);
+    render(
+      <CoWriterPanel
+        {...defaultProps}
+        openToolSectionSet={closedSections}
+        onToggleToolSection={onToggleToolSection}
+      />
+    );
+    expect(screen.queryByLabelText("Co-Writer question prompt")).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open the Co-Writer chat" }));
+
+    expect(onToggleToolSection).toHaveBeenCalledWith("cowriter");
+  });
+
+  it("focuses the chat prompt when the header is clicked and the section is already open", async () => {
+    const onToggleToolSection = vi.fn();
+    render(
+      <CoWriterPanel
+        {...defaultProps}
+        onToggleToolSection={onToggleToolSection}
+      />
+    );
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open the Co-Writer chat" }));
+
+    // The toggle must not fire: closing an open section would hide the chat
+    // the click is trying to reach.
+    expect(onToggleToolSection).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByLabelText("Co-Writer question prompt")).toHaveFocus());
+  });
+});
+

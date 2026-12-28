@@ -4,6 +4,7 @@ import {
   Search, Sparkles, WandSparkles, Copy, Check, X, ShieldCheck,
   Trash2, Info, Plus,
 } from "lucide-react";
+import { useCallback, useRef } from "react";
 import type {
   SearchChunkResult, BannedWord, ClicheHit, WardScanHit, WardSeverity,
 } from "../../app/vault";
@@ -127,6 +128,18 @@ function ResultList({ results, onSelect }: { results: SearchChunkResult[]; onSel
 }
 
 export function CoWriterPanel(props: CoWriterPanelProps) {
+  const cowriterPromptRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // #197: the header is the panel's identity, so clicking it goes to the chat
+  // instead of doing nothing. Opens the section if needed, then focuses the
+  // prompt once the accordion body has mounted.
+  const handleHeaderClick = useCallback(() => {
+    if (!props.openToolSectionSet.has("cowriter")) {
+      props.onToggleToolSection("cowriter");
+    }
+    requestAnimationFrame(() => cowriterPromptRef.current?.focus());
+  }, [props.openToolSectionSet, props.onToggleToolSection]);
+
   if (props.rightCollapsed) {
     return (
       <CollapsedRail icon={<BrainCircuit size={18} aria-hidden="true" />} label="Open Co-Writer" onExpand={props.onExpandRight} side="right" />
@@ -144,6 +157,8 @@ export function CoWriterPanel(props: CoWriterPanelProps) {
         icon={<BrainCircuit size={17} aria-hidden="true" />}
         title="The Co-Writer"
         subtitle={`${providerLabels[props.activeProvider]}${props.selectedModel ? ` / ${props.selectedModel}` : " / choose model"}`}
+        onTitleClick={handleHeaderClick}
+        titleButtonLabel="Open the Co-Writer chat"
       />
 
       <div className="panel-scroll tools-scroll">
@@ -213,7 +228,7 @@ export function CoWriterPanel(props: CoWriterPanelProps) {
 
         {/* Co-Writer */}
         <ToolAccordion id="cowriter" icon={<BrainCircuit size={15} aria-hidden="true" />} open={props.openToolSectionSet.has("cowriter")} title="Co-Writer" onToggle={props.onToggleToolSection}>
-          <textarea className="compact-textarea" value={props.cowriterPrompt} onChange={(e) => props.onCowriterPromptChange(e.target.value)} placeholder="Ask a grounded question across the Vault" aria-label="Co-Writer question prompt" />
+          <textarea ref={cowriterPromptRef} className="compact-textarea" value={props.cowriterPrompt} onChange={(e) => props.onCowriterPromptChange(e.target.value)} placeholder="Ask a grounded question across the Vault" aria-label="Co-Writer question prompt" />
           <p className="tool-hint">Searches the whole Vault first, then uses the active Canvas as extra context when it helps.</p>
           <button className="button button-primary full-width" type="button" onClick={props.onRunCowriter} disabled={props.cowriterState === "working"} aria-busy={props.cowriterState === "working"}>
             {props.cowriterState === "working" ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Sparkles size={16} aria-hidden="true" />}
