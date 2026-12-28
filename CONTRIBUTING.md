@@ -90,16 +90,16 @@ CI stays on the cheapest runner that covers the job.
 
 - `verify` runs on `ubuntu-latest` and takes about 4 minutes: roughly $0.02 per
   merge to `main`.
-- The Windows compile check (`windows-compile`) runs on `windows-latest` only
-  when a pull request changes `src-tauri/**` or `.github/workflows/**`: about
-  $0.05 with the Rust cache, $0.10-0.20 cold. A frontend or docs pull request
-  does not start it. It is a compile check, not a test run: it catches Windows
-  code that does not build before a tag, not Windows behaviour.
-- No macOS runner runs on a pull request or a merge. macOS, Windows installers
-  and DMGs are built only by `release.yml` on a tag or a manual run.
+- No macOS or Windows runner runs anywhere in CI since the release workflow and
+  the Windows compile check were removed (Dec 2026): macOS minutes are 10x the
+  Linux rate and Windows 2x, and both maxed out the monthly Actions allowance.
+  DMGs are built locally on the release Mac with `scripts/release-local.sh` and
+  published with `gh`. Windows-only compile breaks are no longer caught in CI —
+  if Windows support matters for a change, check it locally on a Windows box
+  before tagging a release.
 
-The policy in one line: cheap Linux checks on every change, the Windows compile
-check only where the Rust side changed, product builds only at release.
+The policy in one line: cheap Linux checks on every change, and every product
+build and test on the release Mac — no GitHub runner ever builds Grimoire.
 
 ## Pull Requests
 
