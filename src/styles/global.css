@@ -1163,6 +1163,11 @@ select:focus-visible,
   font-size: 12px;
 }
 
+.text-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 .inline-error {
   margin: 10px 14px 0;
 }

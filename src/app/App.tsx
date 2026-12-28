@@ -46,6 +46,14 @@ const RESTORE_REPLACED_MESSAGE = "A backup restore changed the database. The ite
 const RESTORE_INTERRUPTED_DELETE_MESSAGE = "A backup restore interrupted the delete. The Vault will refresh.";
 /** Shown when a second restore starts before the first one ends. */
 const RESTORE_BUSY_MESSAGE = "A backup restore is already running. Wait for it to finish.";
+/** #196: the level each node type must sit inside. Wings are the only root. */
+const ROOT_CREATE_PARENT = {
+  wing: null,
+  hall: "wing",
+  room: "hall",
+  drawer: "room",
+  item: "drawer",
+} as const;
 
 /** One key per item, so edits for two items can wait at the same time. */
 function pendingSaveKey(itemId: string, projectPath: string) {
@@ -205,6 +213,21 @@ export function App() {
   }, [recoveryPath]);
 
   const vaultFlatItems = useMemo(() => flattenVaultItems(vaultTree), [vaultTree]);
+  // #196: only a wing can be a root node. Each other type needs its parent
+  // level to exist somewhere in the tree before the root-row button works.
+  const rootCreateAvailability = useMemo(() => {
+    const wings = vaultTree.wings;
+    const halls = wings.flatMap(w => w.halls);
+    const rooms = halls.flatMap(h => h.rooms);
+    const drawers = rooms.flatMap(r => r.drawers);
+    return {
+      wing: true,
+      hall: wings.length > 0,
+      room: halls.length > 0,
+      drawer: rooms.length > 0,
+      item: drawers.length > 0,
+    } as const;
+  }, [vaultTree]);
   const activeItem = useMemo(
     () => vaultFlatItems.find((i) => i.id === activeItemId) ?? vaultFlatItems[0] ?? null,
     [activeItemId, vaultFlatItems],
@@ -1469,17 +1492,26 @@ export function App() {
 
               {leftTab === "vault" ? (
                 <div className="panel-scroll" style={{ padding: "8px 12px" }}>
-                  {/* Create buttons */}
+                  {/* Create buttons. Only a wing can be root (#196): every
+                      other type needs a parent level to exist first, so the
+                      button stays disabled with a hint instead of surfacing
+                      a backend validation error after the dialog. */}
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 8 }}>
                     {(["wing", "hall", "room", "drawer", "item"] as const).map(t => {
                       const label = `Create root ${t}`;
+                      const available = rootCreateAvailability[t];
+                      const parent = ROOT_CREATE_PARENT[t];
+                      const disabledTitle = parent
+                        ? `Create a ${parent} first — ${t}s live inside one.`
+                        : label;
                       return (
                         <button
                           key={t}
                           className="text-button"
                           type="button"
                           aria-label={label}
-                          title={label}
+                          title={available ? label : disabledTitle}
+                          disabled={!available}
                           onClick={() => handleCreateNode(t)}
                         >
                           + {t.charAt(0).toUpperCase() + t.slice(1)}
