@@ -280,6 +280,73 @@ describe("App Header and Panel Accessibility", () => {
     expect(exportManuscriptBtn).not.toBeDisabled();
   });
 
+  it("keeps root create buttons enabled when the full hierarchy exists (#196)", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+
+    for (const t of ["wing", "hall", "room", "drawer", "item"] as const) {
+      const btn = screen.getByLabelText(`Create root ${t}`);
+      expect(btn).not.toBeDisabled();
+      expect(btn).toHaveAttribute("title", `Create root ${t}`);
+    }
+  });
+
+  it("disables root create buttons whose parent level does not exist yet (#196)", async () => {
+    const user = userEvent.setup();
+    // One wing only: halls become possible, deeper levels stay disabled.
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "db_get_vault_tree") {
+        return { itemCount: 0, wings: [{ id: "wing-1", name: "Lone Wing", halls: [] }] };
+      }
+      return defaultImpl(cmd, args);
+    });
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+
+    const wing = screen.getByLabelText("Create root wing");
+    expect(wing).not.toBeDisabled();
+
+    const hall = screen.getByLabelText("Create root hall");
+    expect(hall).not.toBeDisabled();
+
+    expect(screen.getByLabelText("Create root room")).toBeDisabled();
+    expect(screen.getByLabelText("Create root drawer")).toBeDisabled();
+    expect(screen.getByLabelText("Create root item")).toBeDisabled();
+  });
+
+  it("disables every root create button except wing on an empty vault (#196)", async () => {
+    const user = userEvent.setup();
+    const defaultImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "db_get_vault_tree") return { wings: [], itemCount: 0 };
+      return defaultImpl(cmd, args);
+    });
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: /Load Demo/i }));
+
+    const wing = screen.getByLabelText("Create root wing");
+    expect(wing).not.toBeDisabled();
+    expect(wing).toHaveAttribute("title", "Create root wing");
+
+    const hall = screen.getByLabelText("Create root hall");
+    expect(hall).toBeDisabled();
+    expect(hall).toHaveAttribute("title", "Create a wing first — halls live inside one.");
+
+    const room = screen.getByLabelText("Create root room");
+    expect(room).toBeDisabled();
+    expect(room).toHaveAttribute("title", "Create a hall first — rooms live inside one.");
+
+    const drawer = screen.getByLabelText("Create root drawer");
+    expect(drawer).toBeDisabled();
+    expect(drawer).toHaveAttribute("title", "Create a room first — drawers live inside one.");
+
+    const item = screen.getByLabelText("Create root item");
+    expect(item).toBeDisabled();
+    expect(item).toHaveAttribute("title", "Create a drawer first — items live inside one.");
+  });
+
   it("renders accessible remove button for recent projects and removes project on click", async () => {
     const user = userEvent.setup();
     localStorage.setItem(
