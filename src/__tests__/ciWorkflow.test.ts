@@ -37,26 +37,12 @@ describe("ci workflow triggers", () => {
     expect(TRIGGERS).toContain("- 'docs/**'");
   });
 
-  it("keeps the verify job on the cheap Linux runner", () => {
+  it("keeps every job on the cheap Linux runner", () => {
     expect(WORKFLOW).toMatch(/\n  verify:\n/);
-    expect(WORKFLOW).toContain("runs-on: ubuntu-latest");
-    // No macOS runner on a pull request or a merge: that is the cost policy.
-    expect(WORKFLOW).not.toContain("runs-on: macos-");
-  });
-
-  it("runs one Windows compile check, and only when the Rust side changed", () => {
-    // Issue #143: a Windows-only break must fail the pull request, not the tag.
-    expect(WORKFLOW).toMatch(/\n  windows-check:\n/);
-    expect(WORKFLOW).toContain("runs-on: windows-latest");
-    expect(WORKFLOW).toContain("needs: scope");
-    expect(WORKFLOW).toContain("if: needs.scope.outputs.windows == 'true'");
-    expect(WORKFLOW).toContain("working-directory: src-tauri");
-    expect(WORKFLOW).toContain("timeout-minutes: 20");
-
-    // The scope job diffs against the pull request base and runs on PRs only.
-    expect(WORKFLOW).toMatch(/\n  scope:\n/);
-    expect(WORKFLOW).toContain("if: github.event_name == 'pull_request'");
-    expect(WORKFLOW).toContain("^(src-tauri/|\\.github/workflows/)");
-    expect(WORKFLOW).toContain('echo "windows=false" >> "$GITHUB_OUTPUT"');
+    // No macOS or Windows runner anywhere: that is the cost policy. Product
+    // builds and the Windows checks run on local machines instead.
+    const runners = [...WORKFLOW.matchAll(/^\s*runs-on:\s*(.+)$/gm)].map((match) => match[1].trim());
+    expect(runners.length).toBeGreaterThan(0);
+    expect(new Set(runners)).toEqual(new Set(["ubuntu-latest"]));
   });
 });

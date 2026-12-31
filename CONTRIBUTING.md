@@ -94,12 +94,13 @@ CI stays on the cheapest runner that covers the job.
   the Windows compile check were removed (Dec 2026): macOS minutes are 10x the
   Linux rate and Windows 2x, and both maxed out the monthly Actions allowance.
   DMGs are built locally on the release Mac with `scripts/release-local.sh` and
-  published with `gh`. Windows-only compile breaks are no longer caught in CI —
+  published with `gh`; the Windows installer is built and attached from a
+  Windows PC with `scripts/release-windows.ps1`. Windows-only compile breaks are no longer caught in CI —
   if Windows support matters for a change, check it locally on a Windows box
   before tagging a release.
 
 The policy in one line: cheap Linux checks on every change, and every product
-build and test on the release Mac — no GitHub runner ever builds Grimoire.
+build on a local Mac or Windows PC — no GitHub runner ever builds Grimoire.
 
 ## Pull Requests
 

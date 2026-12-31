@@ -22,6 +22,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 
 import { App } from "../app/App";
+import { loadUiPrefs, saveUiPrefs } from "../app/prefs";
 
 /** A vault tree with one chapter left, for archive tests that keep an item. */
 function treeWithOneItem(id: string, title: string) {
@@ -417,6 +418,25 @@ describe("App Header and Panel Accessibility", () => {
           parentDir: "/test/Projects",
         },
       });
+    });
+  });
+
+  it("remembers the chosen location until the writer goes back to the default", async () => {
+    const user = userEvent.setup();
+    saveUiPrefs({ projectLocation: "/test/Projects" });
+    render(<App />);
+
+    expect(await screen.findByText("/test/Projects")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Use default" }));
+    expect(screen.getByText("Default: Documents/Grimoire Projects")).toBeInTheDocument();
+    expect(loadUiPrefs().projectLocation).toBeNull();
+
+    // With no choice the app sends no folder, so the system one is used.
+    await user.type(screen.getByPlaceholderText("Project name"), "Second Book");
+    await user.click(screen.getByRole("button", { name: /Create New Project/i }));
+    await waitFor(() => {
+      const call = mockInvoke.mock.calls.find(([cmd]) => cmd === "project_create");
+      expect(call?.[1]).toEqual({ request: { name: "Second Book", parentDir: null } });
     });
   });
 
@@ -1271,6 +1291,19 @@ describe("App Header and Panel Accessibility", () => {
     await waitFor(() => expect(insert()).toBeEnabled());
     expect(insert()).toHaveAccessibleName("Insert answer into Canvas");
     expect(screen.getByText("New insight")).toBeInTheDocument();
+  });
+
+  it("closes the window when there is nothing to save", async () => {
+    render(<App />);
+    await waitFor(() => expect(windowMock.handlers.length).toBeGreaterThan(0));
+
+    const preventDefault = vi.fn();
+    await windowMock.handlers.at(-1)!({ preventDefault });
+
+    // Without preventDefault the Tauri wrapper calls window.destroy(), which the
+    // page has no permission for (#120). The window then never closes.
+    expect(preventDefault).toHaveBeenCalled();
+    expect(mockInvoke).toHaveBeenCalledWith("app_exit");
   });
 
   it("writes the last edit before the window closes", async () => {

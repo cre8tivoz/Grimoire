@@ -80,6 +80,8 @@ describe("RegeneratePanel", () => {
 
     expect(generateBtn).toBeDisabled();
     expect(generateBtn).toHaveAttribute("aria-busy", "true");
+    // The field is cleared at the end, so text typed now would be lost.
+    expect(instructionInput).toBeDisabled();
     expect(screen.getByText("Generating…")).toBeInTheDocument();
     expect(screen.getByTestId("loader-icon")).toBeInTheDocument();
 

@@ -10,6 +10,17 @@ use crate::settings::{
     cloud_provider, get_active_provider, provider_setting_key, provider_settings, set_setting,
 };
 
+/// Runs a command that waits for an AI provider away from the UI thread. A
+/// plain command runs on that thread, so the window would freeze until the
+/// model finished. The HTTP client blocks, so it needs a blocking thread.
+pub async fn off_ui_thread<T: Send + 'static>(
+    work: impl FnOnce() -> CommandResult<T> + Send + 'static,
+) -> CommandResult<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| format!("The AI request stopped unexpectedly: {error}"))?
+}
+
 // ── Commands ──
 
 #[tauri::command]
@@ -139,11 +150,11 @@ pub fn ai_select_provider(
 }
 
 #[tauri::command]
-pub fn ai_list_models(
+pub async fn ai_list_models(
     project_path: String,
     provider: AiProviderKind,
 ) -> CommandResult<AiProviderModelsResponse> {
-    ai_list_models_inner(project_path, provider)
+    off_ui_thread(move || ai_list_models_inner(project_path, provider)).await
 }
 
 pub fn ai_list_models_inner(
@@ -182,8 +193,8 @@ pub fn ai_list_models_inner(
 }
 
 #[tauri::command]
-pub fn ai_chat(request: AiChatRequest) -> CommandResult<AiChatResponse> {
-    ai_chat_inner(request)
+pub async fn ai_chat(request: AiChatRequest) -> CommandResult<AiChatResponse> {
+    off_ui_thread(move || ai_chat_inner(request)).await
 }
 
 pub fn ai_chat_inner(request: AiChatRequest) -> CommandResult<AiChatResponse> {
@@ -228,11 +239,16 @@ pub fn ensure_cloud_provider_ready(
 }
 
 #[tauri::command]
-pub fn chat_with_vault(request: ChatWithVaultRequest) -> CommandResult<ChatWithVaultResponse> {
-    llm::validate_model_name(&request.model)?;
-    let connection = open_project_database(&request.project_path)?;
-    ensure_cloud_provider_ready(&connection, request.provider)?;
-    llm::chat_with_vault(&connection, &request)
+pub async fn chat_with_vault(
+    request: ChatWithVaultRequest,
+) -> CommandResult<ChatWithVaultResponse> {
+    off_ui_thread(move || {
+        llm::validate_model_name(&request.model)?;
+        let connection = open_project_database(&request.project_path)?;
+        ensure_cloud_provider_ready(&connection, request.provider)?;
+        llm::chat_with_vault(&connection, &request)
+    })
+    .await
 }
 
 #[cfg(test)]

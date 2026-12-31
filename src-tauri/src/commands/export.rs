@@ -49,8 +49,7 @@ pub fn export_project_json(project_path: String) -> CommandResult<ExportResponse
         "exportedAt": timestamp(),
         "project": {
             "name": metadata.name,
-            "schemaVersion": metadata.schema_version,
-            "projectPath": metadata.project_path
+            "schemaVersion": metadata.schema_version
         },
         "vault": tree,
         "wards": wards,
@@ -146,8 +145,7 @@ pub fn export_vault_items_json(project_path: String) -> CommandResult<ExportResp
         "exportedAt": timestamp(),
         "project": {
             "name": metadata.name,
-            "schemaVersion": metadata.schema_version,
-            "projectPath": metadata.project_path
+            "schemaVersion": metadata.schema_version
         },
         "items": items
     });
@@ -413,6 +411,8 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_str(&raw).unwrap();
 
         assert_eq!(payload["exportFormatVersion"], EXPORT_FORMAT_VERSION);
+        // An export is made to be shared, so it never names a folder on this computer.
+        assert!(payload["project"].get("projectPath").is_none());
         let plan = &payload["storyPlans"][0];
         assert_eq!(plan["id"], "plan_1");
         assert_eq!(plan["logline"], "A logline");

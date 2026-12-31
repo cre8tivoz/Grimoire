@@ -16,8 +16,6 @@ use crate::helpers::timestamp;
 use crate::models::*;
 use rusqlite::{params, Connection};
 use std::{
-    env,
-    ffi::OsString,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -45,37 +43,16 @@ pub fn app_exit(app: tauri::AppHandle) {
 
 // ── Project / Database helpers ──
 
-/// Build the default project folder from the home-folder environment values.
-/// Windows sets USERPROFILE (and HOMEDRIVE + HOMEPATH), not HOME.
-pub fn projects_dir_from(
-    home: Option<OsString>,
-    user_profile: Option<OsString>,
-    home_drive: Option<OsString>,
-    home_path: Option<OsString>,
-) -> CommandResult<PathBuf> {
-    let base = home
-        .or(user_profile)
-        .or_else(|| match (home_drive, home_path) {
-            (Some(drive), Some(path)) => {
-                let mut joined = drive;
-                joined.push(path);
-                Some(joined)
-            }
-            _ => None,
+/// The default project folder, inside the Documents folder the operating system
+/// reports. That folder can be moved by the user (OneDrive, another drive), so
+/// it is never built from the home folder.
+pub fn default_projects_dir(documents: Option<PathBuf>) -> CommandResult<PathBuf> {
+    documents
+        .map(|dir| dir.join("Grimoire Projects"))
+        .ok_or_else(|| {
+            "Could not find your Documents folder. Use Choose location to pick a folder."
+                .to_string()
         })
-        .ok_or("Could not resolve the home folder for project storage")?;
-    Ok(PathBuf::from(base)
-        .join("Documents")
-        .join("Grimoire Projects"))
-}
-
-pub fn default_projects_dir() -> CommandResult<PathBuf> {
-    projects_dir_from(
-        env::var_os("HOME"),
-        env::var_os("USERPROFILE"),
-        env::var_os("HOMEDRIVE"),
-        env::var_os("HOMEPATH"),
-    )
 }
 
 pub fn project_folder_name(name: &str) -> String {
@@ -207,9 +184,30 @@ pub fn read_metadata(project_dir: &Path) -> CommandResult<ProjectMetadata> {
     if !is_safe_project_db_path(project_dir, &metadata.database_path) {
         metadata.database_path = expected_db_path;
     }
+    // Saved paths are relative to the project folder. The app uses full ones.
+    if Path::new(&metadata.database_path).is_relative() && metadata.database_path != ":memory:" {
+        metadata.database_path = project_dir
+            .join(&metadata.database_path)
+            .to_string_lossy()
+            .to_string();
+    }
     metadata.project_path = project_dir.to_string_lossy().to_string();
 
     Ok(metadata)
+}
+
+/// The copy of the metadata that is saved inside the project. A full path holds
+/// the writer's account name and is wrong once the folder moves, so the saved
+/// paths are relative to the project folder.
+pub fn portable_metadata(metadata: &ProjectMetadata) -> ProjectMetadata {
+    let mut portable = metadata.clone();
+    if let Ok(relative) =
+        Path::new(&metadata.database_path).strip_prefix(Path::new(&metadata.project_path))
+    {
+        portable.database_path = relative.to_string_lossy().to_string();
+    }
+    portable.project_path = ".".to_string();
+    portable
 }
 
 pub fn write_metadata(metadata: &ProjectMetadata) -> CommandResult<()> {
@@ -220,7 +218,7 @@ pub fn write_metadata(metadata: &ProjectMetadata) -> CommandResult<()> {
 /// the final folder before a staged publish renames it into place.
 pub fn write_metadata_at(project_dir: &Path, metadata: &ProjectMetadata) -> CommandResult<()> {
     let metadata_path = project_dir.join(METADATA_FILE);
-    let raw = serde_json::to_string_pretty(metadata)
+    let raw = serde_json::to_string_pretty(&portable_metadata(metadata))
         .map_err(|error| format!("Could not serialize project metadata: {error}"))?;
     // Write beside the target and rename it into place, so a reader never sees
     // a truncated metadata file.
@@ -543,55 +541,57 @@ mod tests {
     }
 
     #[test]
-    fn projects_dir_uses_user_profile_when_home_is_missing() {
-        let dir =
-            projects_dir_from(None, Some(OsString::from(r"C:\Users\Writer")), None, None).unwrap();
+    fn a_saved_project_holds_no_full_path_and_can_move() {
+        let base = std::env::temp_dir().join(format!(
+            "grimoire_portable_{}",
+            crate::helpers::timestamp_nanos()
+        ));
+        let first = base.join("first.grimoire");
+        fs::create_dir_all(&first).unwrap();
+        let metadata = load_or_create_metadata(&first, "Portable").unwrap();
+        initialise_database(&metadata, false).unwrap();
+
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(first.join(METADATA_FILE)).unwrap()).unwrap();
+        assert_eq!(saved["projectPath"], ".");
+        assert_eq!(saved["databasePath"], DATABASE_FILE);
+        {
+            let connection = Connection::open(first.join(DATABASE_FILE)).unwrap();
+            let full_paths: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM project_metadata WHERE value LIKE '%grimoire_portable_%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(full_paths, 0);
+        }
+
+        let moved = base.join("moved.grimoire");
+        fs::rename(&first, &moved).unwrap();
+        let reopened = read_metadata(&moved).unwrap();
+        assert_eq!(PathBuf::from(&reopened.project_path), moved);
         assert_eq!(
-            dir,
-            PathBuf::from(r"C:\Users\Writer")
-                .join("Documents")
-                .join("Grimoire Projects")
+            PathBuf::from(&reopened.database_path),
+            moved.join(DATABASE_FILE)
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn projects_dir_follows_a_moved_documents_folder() {
+        let documents = PathBuf::from("moved").join("My Documents");
+        assert_eq!(
+            default_projects_dir(Some(documents.clone())).unwrap(),
+            documents.join("Grimoire Projects")
         );
     }
 
     #[test]
-    fn projects_dir_prefers_home_over_user_profile() {
-        let dir = projects_dir_from(
-            Some(OsString::from("/Users/Writer")),
-            Some(OsString::from(r"C:\Users\Writer")),
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            dir,
-            PathBuf::from("/Users/Writer")
-                .join("Documents")
-                .join("Grimoire Projects")
-        );
-    }
-
-    #[test]
-    fn projects_dir_joins_home_drive_and_path() {
-        let dir = projects_dir_from(
-            None,
-            None,
-            Some(OsString::from("D:")),
-            Some(OsString::from(r"\Writer")),
-        )
-        .unwrap();
-        assert_eq!(
-            dir,
-            PathBuf::from(r"D:\Writer")
-                .join("Documents")
-                .join("Grimoire Projects")
-        );
-    }
-
-    #[test]
-    fn projects_dir_reports_a_missing_home() {
-        let err = projects_dir_from(None, None, None, None).unwrap_err();
-        assert!(err.contains("home folder"));
+    fn projects_dir_reports_a_missing_documents_folder() {
+        let err = default_projects_dir(None).unwrap_err();
+        assert!(err.contains("Choose location"));
     }
 
     #[test]

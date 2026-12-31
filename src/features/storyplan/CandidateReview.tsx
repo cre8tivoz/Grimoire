@@ -98,7 +98,8 @@ export function CandidateReview({
   }, [projectPath, targetKind, targetId, showToast]);
 
   useEffect(() => {
-    if (open) void reload();
+    // Load while collapsed too: the header shows how many variants are stored.
+    void reload();
   }, [open, refreshKey, reload]);
 
   const handleAccept = useCallback(async (candidate: StoryCandidate) => {

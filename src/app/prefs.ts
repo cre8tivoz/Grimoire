@@ -28,6 +28,8 @@ export type UiPrefs = {
    * project, so this value proves the folder still holds the same one.
    */
   lastProjectCreatedAt: string | null;
+  /** The folder the writer chose for new projects. Null means the system Documents folder. */
+  projectLocation: string | null;
 };
 
 export const UI_PREFS_KEY = "grimoire.ui.prefs";
@@ -41,6 +43,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   lastProjectPath: null,
   lastItemId: null,
   lastProjectCreatedAt: null,
+  projectLocation: null,
 };
 
 function readBoolean(value: unknown, fallback: boolean): boolean {
@@ -68,6 +71,7 @@ export function normaliseUiPrefs(raw: unknown): UiPrefs {
     lastProjectPath: readPath(source.lastProjectPath),
     lastItemId: readPath(source.lastItemId),
     lastProjectCreatedAt: readPath(source.lastProjectCreatedAt),
+    projectLocation: readPath(source.projectLocation),
   };
 }
 

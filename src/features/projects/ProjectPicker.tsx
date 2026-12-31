@@ -98,6 +98,11 @@ export function ProjectPicker(props: ProjectPickerProps) {
               >
                 {props.pickerParentDir ? compactPath(props.pickerParentDir) : "Default: Documents/Grimoire Projects"}
               </span>
+              {props.pickerParentDir ? (
+                <button className="text-button" type="button" onClick={() => props.onPickerParentDirChange("")}>
+                  Use default
+                </button>
+              ) : null}
             </div>
             <form
               onSubmit={async (e) => {
@@ -106,11 +111,9 @@ export function ProjectPicker(props: ProjectPickerProps) {
                   const created = await props.onCreateProject(
                     props.pickerName.trim(), props.pickerParentDir || undefined,
                   );
-                  // Keep the name and location so a retry uses the same folder.
-                  if (created) {
-                    props.onPickerNameChange("");
-                    props.onPickerParentDirChange("");
-                  }
+                  // Keep the name so a retry uses the same folder. The location is
+                  // a saved preference and stays until the writer changes it.
+                  if (created) props.onPickerNameChange("");
                 }
               }}
             >

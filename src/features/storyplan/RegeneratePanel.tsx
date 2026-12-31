@@ -90,7 +90,7 @@ export function RegeneratePanel({
         candidateCount,
         scanWards,
       });
-      showToast(`Regenerating ${targetKind}…`);
+      showToast(`New ${targetKind} variants are ready in Review Candidates.`);
       setInstruction("");
       onGenerationDone();
     } catch (err) {
@@ -137,6 +137,8 @@ export function RegeneratePanel({
         rows={3}
         placeholder="e.g. tighten the dialogue, raise the tension, cut the fat"
         value={instruction}
+        // The field is cleared when the run ends, so do not accept text that would be lost.
+        disabled={busy}
         onChange={(e) => setInstruction(e.target.value)}
       />
 

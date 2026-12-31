@@ -172,7 +172,6 @@ export function App() {
 
   // Project picker state
   const [pickerName, setPickerName] = useState("");
-  const [pickerParentDir, setPickerParentDir] = useState("");
   /** A failed reopen of the last project, with its reason, on the picker. */
   const [restoreError, setRestoreError] = useState<string | null>(null);
   /** The shared backend demo open, so a remount cannot rebuild the demo. */
@@ -182,6 +181,12 @@ export function App() {
 
   // UI prefs, restored from the last session (#138).
   const [storedPrefs] = useState(loadUiPrefs);
+  // The folder for new projects. Empty means the system Documents folder.
+  const [pickerParentDir, setPickerParentDir] = useState(storedPrefs.projectLocation ?? "");
+  const changeProjectLocation = useCallback((path: string) => {
+    setPickerParentDir(path);
+    saveUiPrefs({ projectLocation: path || null });
+  }, []);
   const [leftOpen, setLeftOpen] = useState(storedPrefs.leftOpen);
   const [leftTab, setLeftTab] = useState<LeftTab>(storedPrefs.leftTab);
   const [focusMode, setFocusMode] = useState(storedPrefs.focusMode);
@@ -822,16 +827,17 @@ export function App() {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
       const appWindow = getCurrentWindow();
       const stop = await appWindow.onCloseRequested(async (event) => {
-        // Nothing to write: let the window close on its own.
-        if (dirtyItemsRef.current.size === 0 && writesInFlightRef.current === 0) return;
+        // Always take over the close, also when there is nothing to write. The
+        // default is window.destroy(), and the page has no permission for that
+        // (#120), so the window would stay open.
         event.preventDefault();
         writesFailedRef.current = false;
+        const hasUnsavedWork = () => dirtyItemsRef.current.size > 0 || writesInFlightRef.current > 0;
         // A write that is already running can fail and put its edit back, so
         // drain until nothing is dirty. The count stops a write that never ends.
-        for (let attempt = 0; attempt < 20; attempt += 1) {
+        for (let attempt = 0; attempt < 20 && hasUnsavedWork(); attempt += 1) {
           await flushRef.current().catch(() => {});
           if (writesFailedRef.current) break;
-          if (dirtyItemsRef.current.size === 0 && writesInFlightRef.current === 0) break;
         }
         if (writesFailedRef.current || dirtyItemsRef.current.size > 0) {
           // Keep the window, with the text in front of the writer, so the edit
@@ -876,12 +882,12 @@ export function App() {
   const handleChooseProjectLocation = useCallback(async () => {
     try {
       const selected = await open({ directory: true, multiple: false, title: "Choose Project Location" });
-      if (selected && typeof selected === "string") setPickerParentDir(selected);
+      if (selected && typeof selected === "string") changeProjectLocation(selected);
     } catch (error) {
       console.error("[Grimoire] project location picker failed:", error);
       showToast(describeError(error));
     }
-  }, [showToast]);
+  }, [changeProjectLocation, showToast]);
 
   const handleOpenProject = useCallback(async () => {
     try {
@@ -1381,7 +1387,7 @@ export function App() {
           pickerName={pickerName}
           pickerParentDir={pickerParentDir}
           onPickerNameChange={setPickerName}
-          onPickerParentDirChange={setPickerParentDir}
+          onPickerParentDirChange={changeProjectLocation}
           onCreateProject={handleCreateProject}
           onChooseLocation={handleChooseProjectLocation}
           onOpenProject={handleOpenProject}

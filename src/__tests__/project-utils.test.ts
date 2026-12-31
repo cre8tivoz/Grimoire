@@ -20,11 +20,16 @@ describe("describeError", () => {
 
 describe("compactPath", () => {
   it("replaces /Users/<name>/ with ~/ ", () => {
-    expect(compactPath("/Users/billy/Documents/project")).toBe("~/Documents/project");
+    expect(compactPath("/Users/writer/Documents/project")).toBe("~/Documents/project");
   });
 
   it("returns non-/Users/ paths unchanged", () => {
     expect(compactPath("/tmp/project")).toBe("/tmp/project");
+  });
+
+  it("replaces a Windows profile folder with ~", () => {
+    expect(compactPath("C:\\Users\\writer\\OneDrive\\Documents\\project")).toBe("~\\OneDrive\\Documents\\project");
+    expect(compactPath("E:\\Writing\\project")).toBe("E:\\Writing\\project");
   });
 
   it("handles root /Users/ edge case", () => {

@@ -10,10 +10,9 @@
 #   scripts/release-local.sh vX.Y.Z --publish  # + create the GitHub release
 #
 # Windows installer: not built by this script. NSIS installers cannot be
-# produced on macOS without a cross-compile toolchain. If a Windows build is
-# needed, run the old NSIS steps on a Windows machine (see git history of
-# .github/workflows/release.yml) and attach with:
-#   gh release upload vX.Y.Z *-setup.exe grimoire-exe-sha256.txt
+# produced on macOS without a cross-compile toolchain. After publishing here,
+# check out the tag on a Windows PC and run:
+#   scripts/release-windows.ps1 vX.Y.Z -Publish
 
 set -euo pipefail
 
@@ -30,7 +29,13 @@ npm test
 (cd src-tauri && cargo test)
 
 echo "==> 2/5 Build universal app (ad-hoc signed)"
-npm run tauri -- build --target universal-apple-darwin --bundles app --ci
+# Rust and C code store the path of each source file in the program, and those
+# paths hold this Mac's user name. Replace them before anything is compiled.
+CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
+SEP=$'\x1f'
+CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$CARGO_DIR=cargo${SEP}--remap-path-prefix=$PWD=grimoire" \
+CFLAGS="${CFLAGS:-} -ffile-prefix-map=$CARGO_DIR=cargo" \
+  npm run tauri -- build --target universal-apple-darwin --bundles app --ci
 
 APP_DIR="src-tauri/target/universal-apple-darwin/release/bundle/macos"
 APP_PATH=$(find "$APP_DIR" -maxdepth 1 -name "*.app" -print -quit)
@@ -52,6 +57,12 @@ case " $ARCHS " in
   *" x86_64 "*) ;;
   *) echo "ERROR: x86_64 slice missing, so Intel Macs cannot run this build"; exit 1 ;;
 esac
+
+# Do not trust the flags: look for this Mac's paths in the finished program.
+if LC_ALL=C grep -aqF -e "$HOME/" -e "$PWD/" "$BIN_PATH"; then
+  echo "ERROR: the built program contains a path from this Mac"
+  exit 1
+fi
 
 echo "==> 4/5 Create DMG with unlock helper"
 STAGING="$(mktemp -d)"
