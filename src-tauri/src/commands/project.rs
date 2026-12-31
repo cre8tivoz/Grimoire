@@ -16,7 +16,19 @@ pub fn app_ping() -> &'static str {
 }
 
 #[tauri::command]
-pub fn project_create(request: ProjectCreateRequest) -> CommandResult<ProjectMetadata> {
+pub fn project_create(
+    app: tauri::AppHandle,
+    request: ProjectCreateRequest,
+) -> CommandResult<ProjectMetadata> {
+    // The operating system owns this answer: Windows and Linux let the user
+    // move the Documents folder.
+    create_project(request, app.path().document_dir().ok())
+}
+
+fn create_project(
+    request: ProjectCreateRequest,
+    documents: Option<PathBuf>,
+) -> CommandResult<ProjectMetadata> {
     let parent_dir = match request.parent_dir {
         // Use the selected path exactly as chosen; trimming would change it on
         // filesystems where leading or trailing spaces are valid.
@@ -31,7 +43,7 @@ pub fn project_create(request: ProjectCreateRequest) -> CommandResult<ProjectMet
             }
             p
         }
-        _ => super::default_projects_dir()?,
+        _ => super::default_projects_dir(documents)?,
     };
 
     let project_dir = parent_dir.join(super::project_folder_name(&request.name));
@@ -876,8 +888,8 @@ mod tests {
             name: "Duplicate".to_string(),
             parent_dir: Some(parent.clone()),
         };
-        project_create(request()).unwrap();
-        let err = project_create(request()).unwrap_err();
+        create_project(request(), None).unwrap();
+        let err = create_project(request(), None).unwrap_err();
         assert!(err.contains("already exists"));
 
         let _ = fs::remove_dir_all(&temp_dir);
@@ -898,7 +910,7 @@ mod tests {
             name: "Busy".to_string(),
             parent_dir: Some(temp_dir.to_string_lossy().to_string()),
         };
-        let err = project_create(request).unwrap_err();
+        let err = create_project(request, None).unwrap_err();
         assert!(err.contains("already in progress"));
 
         release_create_lock(&project_dir);
@@ -928,7 +940,7 @@ mod tests {
             name: "Slow".to_string(),
             parent_dir: Some(temp_dir.to_string_lossy().to_string()),
         };
-        let err = project_create(request).unwrap_err();
+        let err = create_project(request, None).unwrap_err();
         assert!(err.contains("already in progress"));
 
         release_create_lock(&project_dir);
@@ -1057,7 +1069,7 @@ mod tests {
             name: "Retry".to_string(),
             parent_dir: Some(temp_dir.to_string_lossy().to_string()),
         };
-        project_create(request).unwrap();
+        create_project(request, None).unwrap();
         assert!(temp_dir
             .join("Retry.grimoire")
             .join("metadata.json")
@@ -1081,7 +1093,7 @@ mod tests {
             name: "Grimoire Demo".to_string(),
             parent_dir: Some(temp_dir.to_string_lossy().to_string()),
         };
-        let err = project_create(request).unwrap_err();
+        let err = create_project(request, None).unwrap_err();
         assert!(err.contains("reserved for the Grimoire Demo"));
 
         let _ = fs::remove_dir_all(&temp_dir);
@@ -1093,7 +1105,7 @@ mod tests {
             name: "Test Project".to_string(),
             parent_dir: Some("../../etc".to_string()),
         };
-        let err = project_create(req).unwrap_err();
+        let err = create_project(req, None).unwrap_err();
         assert!(err.contains("path traversal"));
     }
 
@@ -1253,7 +1265,8 @@ mod tests {
         assert_eq!(PathBuf::from(&first.project_path), project_dir);
         assert!(project_dir.join(DEMO_MARKER_FILE).is_file());
 
-        // Inspect the database before reopening can repair its stored paths.
+        // The saved paths are relative, so neither the staging folder nor the
+        // final one is stored.
         let connection = rusqlite::Connection::open(project_dir.join("grimoire.sqlite")).unwrap();
         let stored_path: String = connection
             .query_row(
@@ -1269,11 +1282,8 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(PathBuf::from(stored_path), project_dir);
-        assert_eq!(
-            PathBuf::from(stored_db),
-            project_dir.join("grimoire.sqlite")
-        );
+        assert_eq!(stored_path, ".");
+        assert_eq!(stored_db, "grimoire.sqlite");
         drop(connection);
 
         let second = open_or_create_demo(&project_dir).unwrap();

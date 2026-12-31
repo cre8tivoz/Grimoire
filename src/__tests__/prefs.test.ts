@@ -26,6 +26,7 @@ describe("ui preferences", () => {
       lastProjectPath: "/books/old_tale.grimoire",
       lastItemId: "item-7",
       lastProjectCreatedAt: "2026-01-02T03:04:05Z",
+      projectLocation: "/books",
     });
 
     expect(loadUiPrefs()).toEqual({
@@ -37,6 +38,7 @@ describe("ui preferences", () => {
       lastProjectPath: "/books/old_tale.grimoire",
       lastItemId: "item-7",
       lastProjectCreatedAt: "2026-01-02T03:04:05Z",
+      projectLocation: "/books",
     });
   });
 

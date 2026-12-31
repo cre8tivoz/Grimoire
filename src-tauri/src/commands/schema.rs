@@ -432,6 +432,7 @@ pub fn upsert_project_metadata(
     connection: &Connection,
     metadata: &crate::models::ProjectMetadata,
 ) -> CommandResult<()> {
+    let metadata = &super::portable_metadata(metadata);
     let updated_at = timestamp();
     let values = [
         ("name", metadata.name.clone()),

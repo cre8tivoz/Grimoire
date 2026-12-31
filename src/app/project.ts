@@ -98,12 +98,7 @@ export function describeError(error: unknown) {
   return "Unknown project storage error";
 }
 
+/** Shortens the home folder to `~`, so a user name is not shown on screen. */
 export function compactPath(path: string) {
-  const home = "/Users/";
-  if (!path.startsWith(home)) return path;
-
-  const [, user, ...rest] = path.slice(1).split("/");
-  if (!user || rest.length === 0) return path;
-
-  return `~/${rest.join("/")}`;
+  return path.replace(/^(?:\/Users\/[^/]+(?=\/.)|[A-Za-z]:\\Users\\[^\\]+(?=\\.))/, "~");
 }

@@ -233,7 +233,7 @@ Grimoire runs on both **macOS and Windows**, and ships as unsigned community ins
 - Project open/create workflow replacing hardcoded demo startup
 - Frontend/backend module split
 - Grimoire Vault decoupling, manual hierarchy creation, JSON export, and read-only external YAML browsing
-- Cross-platform credential storage (`keyring`), Windows icon + NSIS installer, and a `windows-latest` CI/release pipeline
+- Cross-platform credential storage (`keyring`), Windows icon + NSIS installer, and local release scripts for macOS and Windows
 - **Story Plan layer** — Plan→Scenes→Beats structural editor, beat pinning, layer-aware regeneration context, multi-variant generation with ward scanning, and an accept/reject flow that writes back to the plan
 
 See the [GitHub Issues](https://github.com/cre8tivoz/Grimoire/issues) for current work items.

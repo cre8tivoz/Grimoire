@@ -4,8 +4,9 @@ name: CI
 # and manual runs — $0.006/min against this account's allowance, versus
 # $0.062/min for a macOS 3-core runner and $0.01 for Windows. macOS and
 # Windows runners never run Grimoire CI or builds (Dec 2026): every build,
-# test and product bundle happens on the release Mac. Product releases use
-# scripts/release-local.sh and `gh`; nothing ships from a runner.
+# test and product bundle happens on a local machine. Product releases use
+# scripts/release-local.sh (macOS), scripts/release-windows.ps1 (Windows) and
+# `gh`; nothing ships from a runner.
 #
 # A push to main runs `verify` too (issue #158). A direct push, or a merge made
 # while checks were red, is then still checked, and the red run is visible on
@@ -78,8 +79,8 @@ jobs:
         run: npm ci
         timeout-minutes: 8
 
-      # The frontend tests run here and nowhere else. The macOS and Windows
-      # jobs in release.yml never run them, so this job is the only gate.
+      # The only automatic test gate. The local release scripts run the suites
+      # again before they package.
       - name: Run frontend tests
         run: npm test
 
