@@ -509,12 +509,13 @@ pub fn fts_query_terms(query: &str) -> CommandResult<String> {
     Ok(terms.join(" "))
 }
 
+/// Vault search for the Co-Writer, which passes the question as written.
 pub fn search_chunks_internal(
     connection: &Connection,
     query: &str,
     limit: i64,
 ) -> CommandResult<Vec<SearchChunkResult>> {
-    let fts_query = match fts_query_terms(query) {
+    let fts_query = match crate::commands::search::fts_query_broad(query) {
         Ok(terms) => terms,
         Err(_) => return Ok(Vec::new()),
     };
@@ -1110,6 +1111,24 @@ mod tests {
         let labels = import_progress_labels();
         assert_eq!(labels.len(), 4);
         assert!(labels.iter().all(|l| !l.is_empty()));
+    }
+
+    #[test]
+    fn a_question_finds_the_best_matching_note() {
+        let conn = test_db();
+        for (id, title, text) in [
+            ("other", "Harbour", "The old harbour was empty in winter."),
+            ("match", "Old Chapter", "Written in beta one."),
+        ] {
+            conn.execute(
+                "INSERT INTO item_chunks_fts (chunk_id, item_id, title, item_type, vault_path, text) VALUES (?1, ?1, ?2, 'note', 'Vault', ?3)",
+                params![id, title, text],
+            )
+            .unwrap();
+        }
+        let found =
+            search_chunks_internal(&conn, "Which beta was Old Chapter written in?", 5).unwrap();
+        assert_eq!(found[0].item_id, "match");
     }
 
     #[test]

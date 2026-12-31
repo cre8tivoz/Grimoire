@@ -1073,18 +1073,28 @@ pub fn build_grounded_context(
     }
 }
 
-pub fn chat_with_vault(
+fn notes_for_request(
     connection: &Connection,
     request: &crate::models::ChatWithVaultRequest,
-) -> CommandResult<crate::models::ChatWithVaultResponse> {
-    let retrieval_query = request
+) -> CommandResult<Vec<crate::models::SearchChunkResult>> {
+    let max_items = request.max_retrieval_items.unwrap_or(5).clamp(0, 12);
+    // "Rewrite clean" asks for no notes: its prompt is an instruction, not a question.
+    if max_items == 0 {
+        return Ok(Vec::new());
+    }
+    let query = request
         .vault_query
         .as_deref()
         .filter(|q| !q.trim().is_empty())
         .unwrap_or(&request.prompt);
-    let max_items = request.max_retrieval_items.unwrap_or(5).clamp(1, 12);
-    let retrieval_items =
-        crate::db::search_chunks_internal(connection, retrieval_query, max_items)?;
+    crate::db::search_chunks_internal(connection, query, max_items)
+}
+
+pub fn chat_with_vault(
+    connection: &Connection,
+    request: &crate::models::ChatWithVaultRequest,
+) -> CommandResult<crate::models::ChatWithVaultResponse> {
+    let retrieval_items = notes_for_request(connection, request)?;
 
     let grounded_context =
         build_grounded_context(&retrieval_items, request.canvas_context.as_deref());
@@ -1133,6 +1143,28 @@ pub fn chat_with_vault(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_for_no_notes_gets_none() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        crate::commands::schema::run_migrations(&mut connection).unwrap();
+        connection
+            .execute(
+                "INSERT INTO item_chunks_fts (chunk_id, item_id, title, item_type, vault_path, text) VALUES ('c', 'i', 'Answer', 'note', 'Vault', 'An answer.')",
+                [],
+            )
+            .unwrap();
+        let count = |max: Option<i64>| {
+            let request = serde_json::from_value(json!({
+                "projectPath": "", "provider": "ollama", "model": "writer",
+                "prompt": "Rewrite this answer", "maxRetrievalItems": max
+            }))
+            .unwrap();
+            notes_for_request(&connection, &request).unwrap().len()
+        };
+        assert_eq!(count(Some(0)), 0);
+        assert_eq!(count(None), 1);
+    }
 
     #[test]
     fn chat_models_leave_out_embedding_models() {

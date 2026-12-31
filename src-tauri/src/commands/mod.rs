@@ -201,10 +201,15 @@ pub fn read_metadata(project_dir: &Path) -> CommandResult<ProjectMetadata> {
 /// paths are relative to the project folder.
 pub fn portable_metadata(metadata: &ProjectMetadata) -> ProjectMetadata {
     let mut portable = metadata.clone();
-    if let Ok(relative) =
-        Path::new(&metadata.database_path).strip_prefix(Path::new(&metadata.project_path))
-    {
+    let project = Path::new(&metadata.project_path);
+    let database = Path::new(&metadata.database_path);
+    if let Ok(relative) = database.strip_prefix(project) {
         portable.database_path = relative.to_string_lossy().to_string();
+    } else if let (Ok(project), Ok(database)) = (project.canonicalize(), database.canonicalize()) {
+        // The same folder can be spelled two ways, such as with other capitals.
+        if let Ok(relative) = database.strip_prefix(project) {
+            portable.database_path = relative.to_string_lossy().to_string();
+        }
     }
     portable.project_path = ".".to_string();
     portable
@@ -212,6 +217,23 @@ pub fn portable_metadata(metadata: &ProjectMetadata) -> ProjectMetadata {
 
 pub fn write_metadata(metadata: &ProjectMetadata) -> CommandResult<()> {
     write_metadata_at(Path::new(&metadata.project_path), metadata)
+}
+
+/// Beta.1 and older saved full paths in metadata.json. Replace them when the
+/// project opens, so sharing its folder does not reveal the writer's own folders.
+fn remove_saved_full_paths(metadata: &ProjectMetadata) {
+    let metadata_path = Path::new(&metadata.project_path).join(METADATA_FILE);
+    let has_full_path = fs::read_to_string(metadata_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<ProjectMetadata>(&raw).ok())
+        .is_some_and(|saved| {
+            saved.project_path != "." || Path::new(&saved.database_path).is_absolute()
+        });
+    if has_full_path {
+        // A file held by a sync tool must not stop the project from opening.
+        // The next open tries again.
+        let _ = write_metadata(metadata);
+    }
 }
 
 /// Write metadata into `project_dir`, even when `metadata.project_path` names
@@ -299,6 +321,7 @@ pub fn initialise_database(
         metadata.updated_at = timestamp();
         write_metadata(&metadata)?;
     }
+    remove_saved_full_paths(&metadata);
 
     self::schema::upsert_project_metadata(&connection, &metadata)?;
     crate::llm::seed_default_banned_words(&connection)?;
@@ -461,6 +484,94 @@ mod tests {
 
         let reloaded = read_metadata(&temp_dir).unwrap();
         assert_eq!(reloaded.schema_version, self::schema::SCHEMA_VERSION);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn opening_an_older_project_removes_its_saved_full_paths() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "grimoire_old_paths_test_{}",
+            crate::helpers::timestamp_nanos()
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        // Written the way beta.1 did, with the current schema version.
+        let old = ProjectMetadata {
+            name: "Beta One".to_string(),
+            app_version: "0.4.0-beta.1".to_string(),
+            schema_version: self::schema::SCHEMA_VERSION,
+            project_path: temp_dir.to_string_lossy().to_string(),
+            database_path: temp_dir.join(DATABASE_FILE).to_string_lossy().to_string(),
+            created_at: "1".to_string(),
+            updated_at: "1".to_string(),
+        };
+        let file = temp_dir.join(METADATA_FILE);
+        fs::write(&file, serde_json::to_string(&old).unwrap()).unwrap();
+        {
+            let mut connection = Connection::open(&old.database_path).unwrap();
+            self::schema::run_migrations(&mut connection).unwrap();
+            for (key, value) in [
+                ("project_path", &old.project_path),
+                ("database_path", &old.database_path),
+            ] {
+                connection
+                    .execute(
+                        "INSERT INTO project_metadata (key, value, updated_at) VALUES (?1, ?2, '1')",
+                        [key, value.as_str()],
+                    )
+                    .unwrap();
+            }
+        }
+        let folder_name = temp_dir.file_name().unwrap().to_string_lossy().to_string();
+        let database_has_path = || {
+            fs::read(&old.database_path)
+                .unwrap()
+                .windows(folder_name.len())
+                .any(|bytes| bytes == folder_name.as_bytes())
+        };
+        assert!(database_has_path());
+
+        let opened = initialise_database(&read_metadata(&temp_dir).unwrap(), false).unwrap();
+        // The app still works with full paths.
+        assert_eq!(opened.project_path, old.project_path);
+
+        let saved: ProjectMetadata =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(saved.project_path, ".");
+        assert_eq!(saved.database_path, DATABASE_FILE);
+        // SQLite can leave replaced text in the file, and backups copy the file.
+        assert!(
+            !database_has_path(),
+            "the old path is still in the database"
+        );
+        assert_eq!(
+            (saved.created_at, saved.updated_at),
+            (old.created_at, old.updated_at)
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saved_paths_are_relative_when_the_folder_is_spelled_with_other_capitals() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "grimoire_capitals_test_{}",
+            crate::helpers::timestamp_nanos()
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        fs::write(temp_dir.join(DATABASE_FILE), "x").unwrap();
+        let project_path = temp_dir.to_string_lossy().to_string();
+        let portable = portable_metadata(&ProjectMetadata {
+            name: "Capitals".to_string(),
+            app_version: APP_VERSION.to_string(),
+            schema_version: self::schema::SCHEMA_VERSION,
+            database_path: format!("{}\\{DATABASE_FILE}", project_path.to_uppercase()),
+            project_path,
+            created_at: "1".to_string(),
+            updated_at: "1".to_string(),
+        });
+        assert_eq!(portable.database_path, DATABASE_FILE);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
