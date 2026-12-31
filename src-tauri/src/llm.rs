@@ -34,7 +34,7 @@ pub fn list_ollama_models(connection: &Connection) -> CommandResult<AiProviderMo
                 )?;
             }
             let message = if models.is_empty() {
-                "Ollama is running, but no local models are installed. Install one with `ollama pull <model>` and refresh models.".to_string()
+                "Ollama is running, but no local chat models are installed. Install one with `ollama pull <model>` and refresh models.".to_string()
             } else if selected_model.is_some() {
                 "Ollama model ready.".to_string()
             } else {
@@ -162,12 +162,23 @@ pub fn fetch_ollama_models(base_url: &str) -> Result<Vec<AiModelInfo>, String> {
         .map_err(|error| format!("Ollama is not reachable at {base_url}: {error}"))?
         .json()
         .map_err(|error| format!("Could not read Ollama model list: {error}"))?;
-    let models = response
+    Ok(chat_models(&response))
+}
+
+/// Embedding models cannot chat, so they are left out. An older Ollama does not
+/// list capabilities; its models are all kept.
+fn chat_models(response: &Value) -> Vec<AiModelInfo> {
+    response
         .get("models")
         .and_then(Value::as_array)
         .map(|items| {
             items
                 .iter()
+                .filter(|item| {
+                    item.get("capabilities")
+                        .and_then(Value::as_array)
+                        .is_none_or(|all| all.iter().any(|name| name == "completion"))
+                })
                 .filter_map(|item| {
                     let name = item.get("name")?.as_str()?.to_string();
                     Some(AiModelInfo {
@@ -181,8 +192,45 @@ pub fn fetch_ollama_models(base_url: &str) -> Result<Vec<AiModelInfo>, String> {
                 })
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_default();
-    Ok(models)
+        .unwrap_or_default()
+}
+
+fn send_ollama_chat(
+    client: &reqwest::blocking::Client,
+    payload: &Value,
+) -> CommandResult<(String, Value)> {
+    let response: Value = client
+        .post("http://127.0.0.1:11434/api/chat")
+        .json(payload)
+        .send()
+        .map_err(|error| {
+            if error.is_timeout() {
+                "Ollama took too long to answer. Try again, or choose a smaller model.".to_string()
+            } else {
+                format!("Could not reach Ollama chat endpoint: {error}")
+            }
+        })?
+        .json()
+        .map_err(|error| format!("Could not read Ollama chat response: {error}"))?;
+    Ok((ollama_chat_text(&response)?, response))
+}
+
+/// Ollama explains a refused request in `error`, for example a model that is
+/// not installed. Show that reason instead of "empty response".
+fn ollama_chat_text(response: &Value) -> CommandResult<String> {
+    if let Some(reason) = response.get("error").and_then(Value::as_str) {
+        return Err(format!("Ollama could not answer: {reason}"));
+    }
+    let text = response
+        .get("message")
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if text.is_empty() {
+        return Err("Ollama returned an empty response.".to_string());
+    }
+    Ok(text.to_string())
 }
 
 pub fn chat_ollama(request: &AiChatRequest) -> CommandResult<AiChatResponse> {
@@ -198,6 +246,8 @@ pub fn chat_ollama(request: &AiChatRequest) -> CommandResult<AiChatResponse> {
     let payload = json!({
         "model": request.model,
         "stream": false,
+        // Only the answer is shown, so do not make the writer wait for reasoning.
+        "think": false,
         "messages": [
             {
                 "role": "user",
@@ -205,23 +255,7 @@ pub fn chat_ollama(request: &AiChatRequest) -> CommandResult<AiChatResponse> {
             }
         ]
     });
-    let response: Value = client
-        .post("http://127.0.0.1:11434/api/chat")
-        .json(&payload)
-        .send()
-        .map_err(|error| format!("Could not reach Ollama chat endpoint: {error}"))?
-        .json()
-        .map_err(|error| format!("Could not read Ollama chat response: {error}"))?;
-    let text = response
-        .get("message")
-        .and_then(|message| message.get("content"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if text.is_empty() {
-        return Err("Ollama returned an empty response.".to_string());
-    }
+    let (text, _) = send_ollama_chat(&client, &payload)?;
     Ok(AiChatResponse {
         provider: AiProviderKind::Ollama,
         model: request.model.clone(),
@@ -453,34 +487,30 @@ fn clamp_temperature(temperature: f64, provider: AiProviderKind) -> f64 {
     temperature.clamp(0.0, upper)
 }
 
-pub fn generate_ollama(request: &AiGenerationRequest) -> CommandResult<AiChatResponse> {
-    let client = http_client(Duration::from_secs(180))?;
-    let payload = json!({
+/// A reasoning model can think for minutes about one short scene, and Grimoire
+/// drops that text, so thinking is off. The token limit stops a model that
+/// never finishes; the candidate loop reports a cut-off result.
+fn ollama_generation_payload(request: &AiGenerationRequest) -> Value {
+    json!({
         "model": request.model,
         "stream": false,
-        "options": { "temperature": clamp_temperature(request.temperature, AiProviderKind::Ollama) },
+        "think": false,
+        "options": {
+            "temperature": clamp_temperature(request.temperature, AiProviderKind::Ollama),
+            "num_predict": request.max_tokens,
+            // Small models can repeat the same lines until the limit.
+            "repeat_penalty": 1.1
+        },
         "messages": [
             { "role": "system", "content": request.system_prompt },
             { "role": "user", "content": request.user_prompt }
         ]
-    });
-    let response: Value = client
-        .post("http://127.0.0.1:11434/api/chat")
-        .json(&payload)
-        .send()
-        .map_err(|error| format!("Could not reach Ollama chat endpoint: {error}"))?
-        .json()
-        .map_err(|error| format!("Could not read Ollama chat response: {error}"))?;
-    let text = response
-        .get("message")
-        .and_then(|message| message.get("content"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if text.is_empty() {
-        return Err("Ollama returned an empty response.".to_string());
-    }
+    })
+}
+
+pub fn generate_ollama(request: &AiGenerationRequest) -> CommandResult<AiChatResponse> {
+    let client = http_client(Duration::from_secs(180))?;
+    let (text, response) = send_ollama_chat(&client, &ollama_generation_payload(request))?;
     Ok(AiChatResponse {
         provider: AiProviderKind::Ollama,
         model: request.model.clone(),
@@ -1103,6 +1133,47 @@ pub fn chat_with_vault(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_models_leave_out_embedding_models() {
+        let names = |response: Value| -> Vec<String> {
+            chat_models(&response).into_iter().map(|m| m.name).collect()
+        };
+        assert_eq!(
+            names(json!({ "models": [
+                { "name": "writer", "capabilities": ["completion", "thinking"] },
+                { "name": "embedder", "capabilities": ["embedding"] }
+            ] })),
+            ["writer"]
+        );
+        // An older Ollama sends no capabilities.
+        assert_eq!(names(json!({ "models": [{ "name": "old" }] })), ["old"]);
+    }
+
+    #[test]
+    fn ollama_generation_is_limited_and_does_not_think() {
+        let payload = ollama_generation_payload(&AiGenerationRequest {
+            project_path: String::new(),
+            provider: AiProviderKind::Ollama,
+            model: "writer".to_string(),
+            system_prompt: "system".to_string(),
+            user_prompt: "user".to_string(),
+            temperature: 0.7,
+            max_tokens: 4000,
+        });
+        assert_eq!(payload["think"], false);
+        assert_eq!(payload["options"]["num_predict"], 4000);
+    }
+
+    #[test]
+    fn ollama_refusal_shows_the_reason() {
+        let refused = ollama_chat_text(&json!({ "error": "model 'x' not found" })).unwrap_err();
+        assert!(refused.contains("model 'x' not found"));
+        let empty = ollama_chat_text(&json!({ "message": { "content": " " } })).unwrap_err();
+        assert!(empty.contains("empty response"));
+        let text = ollama_chat_text(&json!({ "message": { "content": " Hi " } })).unwrap();
+        assert_eq!(text, "Hi");
+    }
 
     #[test]
     fn system_role_for_model_picks_developer_for_o_series() {

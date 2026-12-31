@@ -343,6 +343,41 @@ pub(crate) fn insert_candidate(
     Ok(candidate_id)
 }
 
+/// Stores a generated candidate only while its target still exists. The writer
+/// can delete the scene during a long generation, and that delete has already
+/// removed the candidates, so a late one would stay behind for good.
+fn insert_generated_candidate(
+    connection: &Connection,
+    new: &NewCandidate,
+) -> CommandResult<String> {
+    let table = match new.target_kind {
+        "plan" => "story_plans",
+        "beat" => "story_beats",
+        _ => "story_scenes",
+    };
+    let store_error = |error| format!("Could not store story candidate: {error}");
+    // One write transaction, so a delete cannot land between check and insert.
+    let transaction =
+        rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)
+            .map_err(store_error)?;
+    let exists: bool = transaction
+        .query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id = ?1)"),
+            params![new.target_id],
+            |row| row.get(0),
+        )
+        .map_err(store_error)?;
+    if !exists {
+        return Err(format!(
+            "This {} was deleted while its variants were being written, so they were not kept.",
+            new.target_kind
+        ));
+    }
+    let candidate_id = insert_candidate(&transaction, new)?;
+    transaction.commit().map_err(store_error)?;
+    Ok(candidate_id)
+}
+
 pub(crate) fn read_candidate(
     connection: &Connection,
     candidate_id: &str,
@@ -1332,9 +1367,13 @@ fn build_regeneration_user_prompt(
 }
 
 #[tauri::command]
-pub fn storyplan_regenerate(
+pub async fn storyplan_regenerate(
     request: StoryRegenerateRequest,
 ) -> CommandResult<StoryRegenerateResponse> {
+    super::ai::off_ui_thread(move || regenerate(request)).await
+}
+
+fn regenerate(request: StoryRegenerateRequest) -> CommandResult<StoryRegenerateResponse> {
     crate::llm::validate_model_name(&request.model)?;
     let connection = open_project_database(&request.project_path)?;
     let target_kind = request.target_kind.trim().to_lowercase();
@@ -1381,7 +1420,7 @@ pub fn storyplan_regenerate(
         let response = crate::llm::generate_story_text(&connection, &generation)?;
         if crate::llm::stopped_by_token_limit(response.stop_reason.as_deref()) {
             return Err(format!(
-                "{target_kind} candidate {}/{} reached the output token limit; no partial candidate was stored. Increase the provider output budget and retry.",
+                "{target_kind} candidate {}/{} ran past the length limit, so it was not kept. Try again, or ask for something shorter.",
                 index + 1,
                 candidate_count
             ));
@@ -1398,7 +1437,7 @@ pub fn storyplan_regenerate(
         } else {
             "[]".to_string()
         };
-        let candidate_id = insert_candidate(
+        let candidate_id = insert_generated_candidate(
             &connection,
             &NewCandidate {
                 target_kind: &target_kind,
@@ -1474,6 +1513,32 @@ mod tests {
 
     fn count(conn: &Connection, query: &str) -> i64 {
         conn.query_row(query, [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_generated_candidate_is_not_kept_after_its_scene_is_deleted() {
+        let conn = test_db();
+        insert_plan(&conn, "plan_1");
+        insert_scene(&conn, "scene_1", "plan_1");
+        let candidate = NewCandidate {
+            target_kind: "scene",
+            target_id: "scene_1",
+            provider: "ollama",
+            model: "writer",
+            prompt_summary: None,
+            candidate_index: 0,
+            content: "Text",
+            ward_scan_json: "[]",
+            ward_scanned: true,
+        };
+        insert_generated_candidate(&conn, &candidate).unwrap();
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM story_candidates"), 1);
+
+        conn.execute("DELETE FROM story_scenes", []).unwrap();
+        conn.execute("DELETE FROM story_candidates", []).unwrap();
+        let err = insert_generated_candidate(&conn, &candidate).unwrap_err();
+        assert!(err.contains("deleted"));
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM story_candidates"), 0);
     }
 
     #[test]

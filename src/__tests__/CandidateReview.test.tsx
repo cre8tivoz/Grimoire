@@ -63,6 +63,21 @@ describe("CandidateReview", () => {
     expect(toggleBtn).toHaveAttribute("aria-controls", "candidate-body-scene-sc-1");
   });
 
+  it("shows how many candidates are stored while collapsed", async () => {
+    render(
+      <CandidateReview
+        projectPath="/test"
+        targetKind="scene"
+        targetId="sc-1"
+        showToast={vi.fn()}
+        onSelectItem={vi.fn()}
+        refreshKey={0}
+      />,
+    );
+    expect(await screen.findByText("1 stored")).toBeInTheDocument();
+    expect(screen.queryByText("Sample candidate text")).not.toBeInTheDocument();
+  });
+
   it("shows candidate list when opened", async () => {
     const user = userEvent.setup();
     render(
@@ -129,10 +144,10 @@ describe("CandidateReview", () => {
 
     await user.click(screen.getByText("Review Candidates"));
     await screen.findByText("Sample candidate text");
-    expect(storyplanApp.listStoryCandidates).toHaveBeenCalledTimes(1);
+    expect(storyplanApp.listStoryCandidates).toHaveBeenCalledTimes(2);
     await user.click(screen.getByRole("button", { name: "Accept & Send to Canvas for candidate #1" }));
 
-    await waitFor(() => expect(storyplanApp.listStoryCandidates).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(storyplanApp.listStoryCandidates).toHaveBeenCalledTimes(3));
     expect(onSelectItem).not.toHaveBeenCalled();
   });
 
