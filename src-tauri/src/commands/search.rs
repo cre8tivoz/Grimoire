@@ -73,9 +73,13 @@ fn fts_query(query: &str) -> CommandResult<String> {
         .join(" "))
 }
 
-fn fts_query_broad(query: &str) -> CommandResult<String> {
+/// Finds notes that share any meaningful word with a question. The plain query
+/// needs every word, so a full sentence rarely matches a note.
+pub(crate) fn fts_query_broad(query: &str) -> CommandResult<String> {
     let filtered = search_tokens(query)
         .into_iter()
+        // "Maren's" also yields "s", and `s*` would match nearly every note.
+        .filter(|token| !(token.len() == 1 && token.as_bytes()[0].is_ascii_alphabetic()))
         .filter(|token| !vault_recall_stopword(token))
         .collect::<Vec<_>>();
     let tokens = if filtered.is_empty() {
@@ -130,10 +134,16 @@ fn vault_recall_stopword(token: &str) -> bool {
             | "can"
             | "could"
             | "do"
+            | "did"
             | "does"
             | "for"
             | "from"
+            | "had"
+            | "has"
             | "have"
+            | "he"
+            | "her"
+            | "his"
             | "how"
             | "i"
             | "in"
@@ -145,15 +155,18 @@ fn vault_recall_stopword(token: &str) -> bool {
             | "on"
             | "or"
             | "please"
+            | "she"
             | "should"
             | "tell"
             | "that"
             | "the"
             | "their"
             | "there"
+            | "they"
             | "this"
             | "to"
             | "was"
+            | "were"
             | "what"
             | "when"
             | "where"
@@ -199,6 +212,10 @@ mod tests {
         assert_eq!(
             fts_query_broad("What is the secret name from the other file?").unwrap(),
             "secret* OR name* OR other* OR file*"
+        );
+        assert_eq!(
+            fts_query_broad("Where did she leave Maren's lantern?").unwrap(),
+            "leave* OR maren* OR lantern*"
         );
     }
 }

@@ -433,6 +433,11 @@ pub fn upsert_project_metadata(
     metadata: &crate::models::ProjectMetadata,
 ) -> CommandResult<()> {
     let metadata = &super::portable_metadata(metadata);
+    // Older builds saved full folder paths here. SQLite normally leaves replaced
+    // text in the file, so tell it to wipe the old value.
+    connection
+        .execute_batch("PRAGMA secure_delete = ON;")
+        .map_err(|error| format!("Could not enable SQLite secure delete: {error}"))?;
     let updated_at = timestamp();
     let values = [
         ("name", metadata.name.clone()),
